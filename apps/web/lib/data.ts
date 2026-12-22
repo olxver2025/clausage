@@ -15,7 +15,6 @@ import {
   loadLimitConfig,
   loadSyncConfig,
   reportedWindows,
-  PARSERS,
   resolveTimezone,
   startOfDay,
   type BuildReportOptions,
@@ -84,15 +83,18 @@ const cache: Map<string, Entry> = (globalCache.__clausageUsageCache ??= new Map(
  * promise and file read a Server Component waits on, and a load done on this thread made that
  * bookkeeping take minutes. Through the worker a load is a single awaited message.
  */
-/** Bump when the worker's result shape changes, so dev servers replace a running worker. */
-const WORKER_VERSION = 8;
+/** Bump when the worker's result shape or built-in parsers change, so dev servers replace a running worker. */
+const WORKER_VERSION = 11;
 
 function usageWorker(): UsageWorker {
   const existing = globalCache.__clausageWorker;
   // A worker started by an older build (kept on globalThis across dev reloads) runs old core code.
-  if (existing && globalCache.__clausageWorkerVersion !== WORKER_VERSION) {
-    void existing.terminate().catch(() => {});
-    globalCache.__clausageWorker = undefined;
+  if (globalCache.__clausageWorkerVersion !== WORKER_VERSION) {
+    if (existing) {
+      void existing.terminate().catch(() => {});
+      globalCache.__clausageWorker = undefined;
+    }
+    cache.clear();
   }
   globalCache.__clausageWorkerVersion = WORKER_VERSION;
   return (globalCache.__clausageWorker ??= createUsageWorker());
@@ -123,8 +125,9 @@ export function loadOptionsFor(filters: Filters): LoadUsageOptions {
   return {
     sync: syncConfig(),
     machines: filters.machines,
-    // Only tools the installed core can parse (the web app may list tools a stale core build lacks).
-    tools: filters.tools.filter((t) => t in PARSERS),
+    // Let the worker thread resolve all tools or filter against its own PARSERS (the main process's
+    // externalized @clausage/core module can be stale across dev reloads).
+    tools: filters.allTools ? undefined : filters.tools,
     since: filters.since ? startOfDay(filters.since, timezone) : undefined,
     until: filters.until ? endOfDay(filters.until, timezone) : undefined,
     mode: filters.mode,
@@ -216,6 +219,11 @@ function hideBulk(data: UsageData): UsageData {
 /** Parsed, costed usage for the filters. Cached in-process for 30s per filter set; `filters.fresh` bypasses it. */
 export async function getUsage(filters: Filters): Promise<UsageData> {
   await connection();
+  return cachedUsage(filters);
+}
+
+/** getUsage without the request-scope check, for work outside a request (the auto-start scheduler). */
+function cachedUsage(filters: Filters): Promise<UsageData> {
   const opts = loadOptionsFor(filters);
   const key = keyFor(opts);
   const now = Date.now();
@@ -348,13 +356,25 @@ export interface ClaudeUsageState {
   fetchedAt?: number;
 }
 
-export async function getLimitStatus(filters: Filters): Promise<{ tools: ToolLimitStatus[]; now: number; timezone: string; claude: ClaudeUsageState }> {
+export async function getLimitStatus(filters: Filters): Promise<LimitStatusResult> {
+  await connection();
+  return limitStatusFor(filters);
+}
+
+/** Limit status for the auto-start scheduler: every computer, the auto-start tools. Runs outside a request. */
+export async function getAutostartLimitStatus(tools: ToolId[]): Promise<ToolLimitStatus[]> {
+  return (await limitStatusFor(parseFilters({ range: "30d", tools: tools.join(",") }))).tools;
+}
+
+type LimitStatusResult = { tools: ToolLimitStatus[]; now: number; timezone: string; claude: ClaudeUsageState };
+
+async function limitStatusFor(filters: Filters): Promise<LimitStatusResult> {
   const now = Date.now();
   const today = todayIn(filters.tz, now);
   const localName = loadSyncConfig().machineName;
   const localSelected = !filters.machines.length || filters.machines.includes(localName);
   const [recent, claudeResult, codexResult] = await Promise.all([
-    getUsage({ ...filters, range: "custom", since: addDays(today, -35), until: today, project: undefined, subagents: true, mode: "auto" }),
+    cachedUsage({ ...filters, range: "custom", since: addDays(today, -35), until: today, project: undefined, subagents: true, mode: "auto" }),
     localSelected && filters.tools.includes("claude-code") ? usageWorker()
       .claudeUsage(false)
       .catch((err: Error) => ({ ok: false as const, code: "network" as const, error: err.message, at: now })) : null,

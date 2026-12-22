@@ -10,6 +10,7 @@ import { SyncSettings } from "./SyncSettings";
 
 vi.mock("next/cache", () => ({ refresh: vi.fn() }));
 vi.mock("@/lib/data", () => ({ clearUsageCache: vi.fn() }));
+vi.mock("@/lib/autostart", () => ({ wakeAutostart: vi.fn() }));
 
 afterEach(() => vi.unstubAllEnvs());
 

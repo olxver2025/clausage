@@ -23,6 +23,7 @@ import { ampParser } from './parsers/amp.js';
 import { qwenParser } from './parsers/qwen.js';
 import { copilotParser } from './parsers/copilot.js';
 import { aiderParser } from './parsers/aider.js';
+import { antigravityParser } from './parsers/antigravity.js';
 import { applyCosts, costForAggregate, loadPricing, type PricingTable } from './pricing.js';
 import { readRemoteSnapshots, type SyncConfig } from './sync.js';
 
@@ -39,6 +40,7 @@ export const PARSERS: Record<ToolId, ToolParser> = {
   qwen: qwenParser,
   copilot: copilotParser,
   aider: aiderParser,
+  antigravity: antigravityParser,
 };
 
 export interface LoadUsageOptions extends LoadOptions {

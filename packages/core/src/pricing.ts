@@ -220,6 +220,7 @@ const TOOL_KEY_PREFIXES: Record<ToolId, string[]> = {
   qwen: ['', 'dashscope/'],
   copilot: [],
   aider: [],
+  antigravity: ['gemini/', 'vertex_ai/', ''],
 };
 
 /** Every prefix tried as a last resort, in order. */
@@ -257,6 +258,10 @@ export function normalizeModelName(model: string): string {
   m = m.replace(/-v\d+:\d+$/, ''); // bedrock -v1:0
   m = m.replace(/@.*$/, ''); // vertex claude-opus-4-6@default / @20250514
   m = m.replace(/-build$/, '');
+  if (/^gemini-4(?:[.-]\d+)?-/.test(m)) {
+    m = m.replace(/^gemini-4\.0-/, 'gemini-4-');
+    m = m.replace(/-(?:minimal|low|medium|high|max)$/, '');
+  }
   return m;
 }
 
@@ -277,6 +282,19 @@ function claudeFamily(m: string): { family: string; version: number[] } | null {
     .filter((s) => /^\d{1,2}$/.test(s))
     .map(Number);
   return { family: r[1], version };
+}
+
+const GEMINI_4_TIERS = new Set(['hydrogen', 'neon', 'argon', 'carbon']);
+
+function gemini4Family(m: string): { tier?: string; version: number[] } | null {
+  const r = /^gemini-(4(?:[.-]\d+)*)(?:-([a-z][a-z0-9]*))?/.exec(m);
+  if (!r) return null;
+  const version = r[1]!
+    .split(/[-.]/)
+    .filter((s) => /^\d{1,2}$/.test(s))
+    .map(Number);
+  const tier = r[2] && GEMINI_4_TIERS.has(r[2]) ? r[2] : undefined;
+  return { tier, version };
 }
 
 function cmpVersion(a: number[], b: number[]): number {
@@ -443,6 +461,14 @@ export class PricingTable {
       const hit = this.latestClaude(fam.family, fam.version.length ? fam.version : undefined);
       if (hit) return { pricing: hit, match: 'family' };
     }
+
+    // Gemini 4 family fallback: match elemental tier (hydrogen/neon/argon/carbon) at closest
+    // known version <= requested, else default to gemini-4-neon (balanced mid-tier).
+    const g4 = gemini4Family(undated);
+    if (g4) {
+      const hit = this.latestGemini4(g4.tier, g4.version, prefixes);
+      if (hit) return { pricing: hit, match: 'family' };
+    }
     return null;
   }
 
@@ -458,6 +484,21 @@ export class PricingTable {
       if (notAbove && cmpVersion(v, notAbove) <= 0 && (!bestBelow || cmpVersion(v, bestBelow.v) > 0)) bestBelow = { v, p };
     }
     return (bestBelow ?? best)?.p;
+  }
+
+  private latestGemini4(tier: string | undefined, notAbove: number[], prefixes: string[]): ModelPricing | undefined {
+    const targetTier = tier ?? 'neon';
+    let best: { v: number[]; p: ModelPricing } | undefined;
+    let bestBelow: { v: number[]; p: ModelPricing } | undefined;
+    const re = new RegExp(`^(?:gemini/|vertex_ai/)?gemini-(4(?:[.-]\\d+)*)-${targetTier}$`);
+    for (const [key, p] of this.entries) {
+      const m = re.exec(key);
+      if (!m) continue;
+      const v = m[1]!.split(/[-.]/).map(Number);
+      if (!best || cmpVersion(v, best.v) > 0) best = { v, p };
+      if (cmpVersion(v, notAbove) <= 0 && (!bestBelow || cmpVersion(v, bestBelow.v) > 0)) bestBelow = { v, p };
+    }
+    return (bestBelow ?? best)?.p ?? this.tryName(`gemini-4-${targetTier}`, prefixes);
   }
 }
 

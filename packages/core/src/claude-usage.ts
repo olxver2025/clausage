@@ -24,7 +24,7 @@ import { join, resolve } from 'node:path';
 import { defaultPricingCacheDir } from './pricing.js';
 import { readStored, writeStored } from './sync.js';
 import { accountFingerprint } from './usage-resets.js';
-import type { LimitSnapshot, LimitWindow, ResetAvailability, ResetGrant } from './types.js';
+import type { LimitSnapshot, LimitWindow, ResetAvailability, ResetGrant, WeeklyShare } from './types.js';
 
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
 const KEYCHAIN_SERVICE = 'Claude Code-credentials';
@@ -147,6 +147,50 @@ export function parseClaudeResets(value: unknown, now = Date.now()): ResetAvaila
   return { availableCount: grants.reduce((n, g) => n + (g.expiresAt === undefined || g.expiresAt > now ? g.remaining : 0), 0), grants };
 }
 
+function parseReset(v: unknown): number {
+  return typeof v === 'string' ? Date.parse(v) : typeof v === 'number' ? v * (v < 1e12 ? 1000 : 1) : NaN;
+}
+
+type Extra = NonNullable<LimitSnapshot['extra']>[number];
+
+/**
+ * Scoped weekly limits from the `limits` list, e.g. the Fable limit on Max plans:
+ * `{ kind: 'weekly_scoped', percent, resets_at, scope: { model: { display_name: 'Fable' } } }`.
+ * Its `percent` is of the scoped allowance; `weekly_scoped_shares[]` (matched by `limit_index`)
+ * says how much of the all-models weekly limit that is (`used_percent_of_weekly`) and how large the
+ * allowance is (`allowance_percent_of_weekly`, 50 for Fable on Max).
+ */
+function parseScopedLimits(body: Record<string, unknown>, now: number): Extra[] {
+  const limits = body.limits;
+  if (!Array.isArray(limits)) return [];
+  const shares = new Map<number, WeeklyShare>();
+  for (const raw of Array.isArray(body.weekly_scoped_shares) ? body.weekly_scoped_shares : []) {
+    const o = raw as Record<string, unknown> | null;
+    const i = o?.limit_index, used = o?.used_percent_of_weekly, allowance = o?.allowance_percent_of_weekly;
+    if (typeof i === 'number' && typeof used === 'number' && Number.isFinite(used) && typeof allowance === 'number' && allowance > 0) {
+      shares.set(i, { usedPercent: used, allowancePercent: allowance });
+    }
+  }
+  const out: Extra[] = [];
+  limits.forEach((raw, i) => {
+    const o = raw as Record<string, unknown> | null;
+    if (!o || o.kind !== 'weekly_scoped' || typeof o.percent !== 'number' || !Number.isFinite(o.percent)) return;
+    const scope = o.scope as { model?: { display_name?: unknown }; surface?: { display_name?: unknown } } | null;
+    const name = scope?.model?.display_name ?? scope?.surface?.display_name;
+    if (typeof name !== 'string' || !name.trim()) return;
+    const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    const reset = parseReset(o.resets_at);
+    const share = shares.get(i);
+    out.push({
+      key: `seven_day_${slug}`,
+      label: `Weekly · ${name.trim().slice(0, 40)}`,
+      window: { usedPercent: o.percent, windowMinutes: 10080, resetsAt: Number.isFinite(reset) ? reset : now },
+      ...(share ? { shareOfWeekly: share } : {}),
+    });
+  });
+  return out;
+}
+
 /** Turn the endpoint's response into a limit snapshot; null if it doesn't look like usage data. */
 export function parseClaudeUsage(body: unknown, now: number, planType?: string): LimitSnapshot | null {
   if (!body || typeof body !== 'object') return null;
@@ -157,7 +201,7 @@ export function parseClaudeUsage(body: unknown, now: number, planType?: string):
     if (typeof o.utilization !== 'number' || !Number.isFinite(o.utilization)) continue;
     const minutes = WINDOW_MINUTES.find(([re]) => re.test(key))?.[1];
     if (!minutes) continue;
-    const reset = typeof o.resets_at === 'string' ? Date.parse(o.resets_at) : typeof o.resets_at === 'number' ? o.resets_at * (o.resets_at < 1e12 ? 1000 : 1) : NaN;
+    const reset = parseReset(o.resets_at);
     // No reset time means the window hasn't started (nothing used since the last reset).
     windows.set(key, { usedPercent: o.utilization, windowMinutes: minutes, resetsAt: Number.isFinite(reset) ? reset : now });
   }
@@ -166,7 +210,13 @@ export function parseClaudeUsage(body: unknown, now: number, planType?: string):
   if (!primary && !secondary) return null;
   const extra = [...windows]
     .filter(([k]) => k !== 'five_hour' && k !== 'seven_day' && k !== 'seven_day_oauth_apps')
-    .map(([key, window]) => ({ key, label: label(key), window }));
+    .map(([key, window]): Extra => ({ key, label: label(key), window }));
+  // the `limits` list is where newer scoped limits (Fable) appear; it wins over a same-named key
+  for (const x of parseScopedLimits(body as Record<string, unknown>, now)) {
+    const at = extra.findIndex((e) => e.key === x.key);
+    if (at >= 0) extra[at] = x;
+    else extra.push(x);
+  }
   const resets = parseClaudeResets((body as Record<string, unknown>).cedar_ember, now);
   return {
     tool: 'claude-code',

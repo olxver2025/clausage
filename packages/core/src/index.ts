@@ -17,6 +17,7 @@ export * from './limits.js';
 export * from './claude-usage.js';
 export * from './codex-usage.js';
 export * from './usage-resets.js';
+export * from './autostart.js';
 export {
   readJsonlLines,
   walkFiles,
@@ -37,3 +38,4 @@ export { ampParser } from './parsers/amp.js';
 export { qwenParser } from './parsers/qwen.js';
 export { copilotParser } from './parsers/copilot.js';
 export { aiderParser } from './parsers/aider.js';
+export { antigravityParser } from './parsers/antigravity.js';

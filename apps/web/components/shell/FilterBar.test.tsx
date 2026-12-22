@@ -70,7 +70,7 @@ describe("FilterBar", () => {
   test("Space on each tool toggle removes that tool from ?tools", async () => {
     const user = userEvent.setup();
     renderBar();
-    const all = ["claude-code", "codex", "grok", "opencode", "hermes", "openclaw", "pi", "gemini", "amp", "qwen", "copilot", "aider"];
+    const all = ["claude-code", "codex", "grok", "opencode", "hermes", "openclaw", "pi", "gemini", "amp", "qwen", "copilot", "aider", "antigravity"];
     const names: Record<string, string> = {
       "Claude Code": "claude-code",
       Codex: "codex",
@@ -84,6 +84,7 @@ describe("FilterBar", () => {
       "Qwen Code": "qwen",
       "Copilot CLI": "copilot",
       Aider: "aider",
+      Antigravity: "antigravity",
     };
     const expected = Object.fromEntries(Object.entries(names).map(([name, id]) => [name, all.filter((t) => t !== id).join(",")]));
     for (const [name, tools] of Object.entries(expected)) {
@@ -146,7 +147,7 @@ describe("FilterBar", () => {
     const q = lastQuery();
     expect(q.get("range")).toBe("90d");
     expect(q.get("mode")).toBe("calculate");
-    expect(q.get("tools")).toBe("claude-code,codex,grok,hermes,openclaw,pi,gemini,amp,qwen,copilot,aider");
+    expect(q.get("tools")).toBe("claude-code,codex,grok,hermes,openclaw,pi,gemini,amp,qwen,copilot,aider,antigravity");
 
     const refresh = await agent.act({ steps: [{ ref: "Refresh", action: "press" }] });
     expect(refresh.ok, refresh.error?.message).toBe(true);

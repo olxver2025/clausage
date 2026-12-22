@@ -1,7 +1,8 @@
 "use server";
 
 import { refresh } from "next/cache";
-import { installSyncKey, importSyncKeyText, saveClaudeUsageConfig, saveLimitConfig, saveSyncConfig, type ToolId, type ToolLimitConfig } from "@clausage/core";
+import { installSyncKey, importSyncKeyText, isAutostartTool, saveAutostartConfig, saveClaudeUsageConfig, saveLimitConfig, saveSyncConfig, type ToolId, type ToolLimitConfig } from "@clausage/core";
+import { wakeAutostart } from "@/lib/autostart";
 import { clearUsageCache, publishSnapshot } from "@/lib/data";
 
 export async function refreshUsage(): Promise<void> {
@@ -112,4 +113,17 @@ export async function setClaudeUsage(enabled: boolean): Promise<ActionResult> {
   clearUsageCache();
   refresh();
   return { ok: true, message: enabled ? "On. Blocks & limits now shows Claude’s real limits." : "Off." };
+}
+
+/** Turn auto-start of the next 5-hour window on or off for one tool. */
+export async function setAutostart(tool: ToolId, enabled: boolean): Promise<ActionResult> {
+  try {
+    if (!isAutostartTool(tool)) return { ok: false, error: "Auto-start isn’t available for this tool." };
+    saveAutostartConfig({ tools: { [tool]: Boolean(enabled) } });
+    wakeAutostart();
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+  refresh();
+  return { ok: true };
 }

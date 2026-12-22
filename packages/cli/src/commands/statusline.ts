@@ -131,7 +131,7 @@ function figure(w: WindowStatus | null): WindowFigure | undefined {
 }
 
 /** Refresh the opt-in Claude limits (once a minute at most), never longer than `budgetMs`. */
-async function refreshClaudeLimits(budgetMs = 3000): Promise<void> {
+export async function refreshClaudeLimits(budgetMs = 3000): Promise<void> {
   if (!loadClaudeUsageConfig().enabled) return;
   const result = await Promise.race([
     fetchClaudeUsage().catch(() => null),

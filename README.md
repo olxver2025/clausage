@@ -58,6 +58,7 @@ clausage codex daily           # ccusage-style "<tool> <command>" also works
 | `statusline` | One line of limits and spend for a status bar. See Status line |
 | `export` | Every normalised usage event as CSV (default), TSV, JSON Lines or JSON. See Export |
 | `mcp` | Model Context Protocol server on stdio. See MCP server |
+| `autostart` | Start the next 5-hour window as soon as the last one resets (`on`, `off`, `run`, `watch`; `-t claude,codex`). See Auto-start |
 | `help` | Help; `clausage <command> --help` for command options |
 
 ### Options
@@ -251,6 +252,14 @@ To stop syncing on a computer, clear its sync folder in Settings or run `clausag
 - **Pace:** the share used so far ÷ time elapsed in the window, extrapolated to the reset; the dashboard warns when that reaches 100% before the reset.
 - **Saved resets:** Blocks & limits checks Codex through the installed, signed-in `codex app-server` and Claude through its opt-in usage connection, at most once a minute while the dashboard loads usage. It shows available reset counts, grant labels and expiration dates. Codex account snapshots are kept in `~/.cache/clausage/codex-usage.jsonl`; Claude's existing history also stores reset grants. Only normalized usage and reset metadata are retained; account and grant identifiers are hashed. No reset is ever redeemed by clausage. Missing data, failed checks and Grok's unsupported reset availability are shown as unknown, not zero.
 - **Unexpected resets:** a drop of at least 10 percentage points, observed more than five minutes before the prior scheduled reset, triggers a comparison of saved-reset grants. A falling grant counter confirms use; a disappearing, unexpired Codex grant with a lower balance indicates likely use. Otherwise the cause remains unconfirmed: a provider-wide reset or quota adjustment is possible. Scheduled refreshes, plan changes and different account fingerprints/computers aren't compared as redemptions. The latest five detected drops in the last 35 days appear on each tool's card; the time is when the drop was observed. Detection needs before-and-after reports, and cannot reconstruct an unseen reset between polls. Claude opaque-token rotation starts a new account fingerprint. Windows containing detected resets are excluded from capacity estimates.
+
+### Auto-start
+A 5-hour window only starts with a request, so the time between a reset and your next request can't be used. Turn on **Auto-start next window** on a Claude Code or Codex card in **Blocks & limits** (or run `clausage autostart on`), and clausage sends one short message through that tool's own CLI a minute after the window resets, so the next window starts right away:
+
+- Claude Code: `claude -p "Reply with just the word: ok" --model haiku --tools "" --strict-mcp-config`
+- Codex: `codex exec --skip-git-repo-check --sandbox read-only "Reply with just the word: ok"`
+
+Both run in `~/.cache/clausage/autostart`, so these requests appear as their own project. Whether a window is active comes from the same status the card shows (the reported window, or the 5-hour block from the logs). clausage never sends twice within 10 minutes, retries a failed send after 15, and skips while the weekly limit is used up. The dashboard server checks while it runs; without it, keep `clausage autostart watch` running, or call `clausage autostart run` from cron or launchd every few minutes. The setting is saved under `autostart` in `config.json`, and the last attempt per tool in `~/.cache/clausage/autostart-state.json`.
 
 ### Billing blocks
 - **Start:** a block starts at the first request, floored to the UTC hour.

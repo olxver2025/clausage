@@ -229,3 +229,232 @@ test('opencode parser: a malformed JSON row does not drop the whole database', a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('opencode parser: v2 schema (session_v2, session_message, session_part, inline content, privacy)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clausage-oc-v2-'));
+  try {
+    const spec = 'node:sqlite';
+    const { DatabaseSync } = (await import(spec)) as {
+      DatabaseSync: new (p: string) => {
+        exec(sql: string): void;
+        prepare(sql: string): { run(...a: unknown[]): unknown };
+        close(): void;
+      };
+    };
+    const db = new DatabaseSync(join(dir, 'opencode.db'));
+    db.exec(`
+      CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT);
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, title TEXT, directory TEXT,
+        version TEXT, time_created INTEGER, time_updated INTEGER);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+        time_created INTEGER, time_updated INTEGER, data TEXT);
+      CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+        type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL,
+        PRIMARY KEY (message_id, ordinal));
+      CREATE TABLE credential (id TEXT, value TEXT);
+    `);
+    db.prepare('INSERT INTO credential VALUES (?,?)').run('c1', 'V2-SECRET-CREDENTIAL');
+    db.prepare('INSERT INTO project VALUES (?,?)').run('proj_1', '/synthetic/v2proj');
+    const ses = db.prepare('INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?)');
+    ses.run('ses_v2_root', 'proj_1', null, 'V2 Root', '/synthetic/v2proj', '2.4.1', T0 - 1000, T0 + 50000);
+    ses.run('ses_v2_child', 'proj_1', 'ses_v2_root', 'V2 Child', '/synthetic/v2proj', '2.4.1', T0 + 2000, T0 + 20000);
+
+    const msg = db.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)');
+    msg.run('msg_u', 'ses_v2_root', 'user', 1, T0 - 500, T0 - 500, JSON.stringify({ time: { created: T0 - 500 }, text: 'private user prompt' }));
+    msg.run('msg_idle', 'ses_v2_root', 'idle', 2, T0 + 4500, T0 + 4500, JSON.stringify({ time: { created: T0 + 4500 }, outcome: 'completed' }));
+    msg.run('msg_syn', 'ses_v2_root', 'synthetic', 3, T0 + 4600, T0 + 4600, JSON.stringify({ time: { created: T0 + 4600 }, text: 'synthetic shell output' }));
+    msg.run(
+      'msg_a',
+      'ses_v2_root',
+      'assistant',
+      4,
+      T0,
+      T0 + 4000,
+      JSON.stringify({
+        time: { created: T0, completed: T0 + 4000 },
+        agent: 'build',
+        model: { id: 'claude-opus-5-5', providerID: 'anthropic', variant: 'high' },
+        content: [
+          { type: 'tool', id: 'call_dup', name: 'shell', state: { input: { command: 'secret-inline-cmd' } } },
+          { type: 'tool', id: 'call_inline', name: 'read', state: { input: { path: 'secret-inline-path' } } },
+        ],
+        finish: 'tool-calls',
+        cost: 0.089,
+        tokens: { input: 4, output: 88, reasoning: 55, cache: { read: 1000, write: 17227 } },
+      }),
+    );
+    msg.run(
+      'msg_err',
+      'ses_v2_root',
+      'assistant',
+      5,
+      T0 + 6000,
+      T0 + 6500,
+      JSON.stringify({
+        time: { created: T0 + 6000, completed: T0 + 6500 },
+        model: { id: 'gpt-5.3-codex-spark', providerID: 'openai', variant: 'default' },
+        content: [],
+        finish: 'error',
+        error: { type: 'provider.invalid-request', message: 'bad' },
+      }),
+    );
+    msg.run(
+      'msg_child',
+      'ses_v2_child',
+      'assistant',
+      1,
+      T0 + 3000,
+      T0 + 7000,
+      JSON.stringify({
+        time: { created: T0 + 3000, completed: T0 + 7000 },
+        model: { id: 'custom-model', providerID: 'modal' },
+        content: [],
+        finish: 'stop',
+        cost: 0,
+        tokens: { input: 20, output: 30, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+    );
+    msg.run('msg_bad', 'ses_v2_root', 'assistant', 6, T0 + 8000, T0 + 8000, '{"tokens":');
+
+    const part = db.prepare('INSERT INTO session_part VALUES (?,?,?,?,?,?,?,?)');
+    // call_dup intentionally shares call_id with the inline content tool above -> must dedupe
+    part.run(
+      'msg_a',
+      'ses_v2_root',
+      0,
+      'tool',
+      'call_dup',
+      T0 + 100,
+      T0 + 200,
+      JSON.stringify({ type: 'tool', id: 'call_dup', name: 'shell', state: { status: 'completed', input: { command: 'secret-part-cmd' } } }),
+    );
+    // call_id is null, data.id is absent -> falls back to message_id:ordinal
+    part.run(
+      'msg_a',
+      'ses_v2_root',
+      1,
+      'tool',
+      null,
+      T0 + 300,
+      T0 + 400,
+      JSON.stringify({ type: 'tool', name: 'edit', state: { status: 'completed' } }),
+    );
+    part.run(
+      'msg_a',
+      'ses_v2_root',
+      2,
+      'reasoning',
+      null,
+      T0 + 50,
+      T0 + 90,
+      JSON.stringify({ type: 'reasoning', text: 'secret reasoning text' }),
+    );
+    db.close();
+
+    const warns: string[] = [];
+    const r = await opencodeParser.load({ paths: { opencode: [dir] }, warn: (m) => warns.push(m) });
+    assert.equal(r.sources.length, 1);
+    assert.equal(r.events.length, 2);
+    assert.ok(warns.some((w) => /session_message.*malformed JSON/.test(w)));
+
+    const evRoot = r.events.find((e) => e.id === 'opencode:msg_a')!;
+    assert.equal(evRoot.model, 'claude-opus-5-5');
+    assert.equal(evRoot.provider, 'anthropic');
+    assert.equal(evRoot.inputTokens, 4);
+    assert.equal(evRoot.outputTokens, 143); // 88 + 55
+    assert.equal(evRoot.reasoningTokens, 55);
+    assert.equal(evRoot.cacheReadTokens, 1000);
+    assert.equal(evRoot.cacheWriteTokens, 17227);
+    assert.equal(evRoot.recordedCostUSD, 0.089);
+    assert.equal(evRoot.durationMs, 4000);
+    assert.equal(evRoot.isSubagent, false);
+    assert.equal(evRoot.rootSessionId, 'ses_v2_root');
+
+    const evChild = r.events.find((e) => e.id === 'opencode:msg_child')!;
+    assert.equal(evChild.recordedCostUSD, undefined);
+    assert.equal(evChild.isSubagent, true);
+    assert.equal(evChild.rootSessionId, 'ses_v2_root');
+
+    const sesRoot = r.sessions.find((s) => s.sessionId === 'ses_v2_root')!;
+    assert.equal(sesRoot.title, 'V2 Root');
+    assert.equal(sesRoot.version, '2.4.1');
+    assert.equal(sesRoot.userMessages, 1);
+    assert.equal(sesRoot.assistantMessages, 2); // msg_a + msg_err; idle/synthetic excluded
+    assert.equal(sesRoot.toolCalls, 3); // call_dup (deduped) + call_inline + msg_a:1
+    assert.deepEqual(sesRoot.toolCallsByName, { shell: 1, read: 1, edit: 1 });
+
+    const blob = JSON.stringify(r);
+    for (const secret of [
+      'V2-SECRET-CREDENTIAL',
+      'private user prompt',
+      'synthetic shell output',
+      'secret-inline-cmd',
+      'secret-inline-path',
+      'secret-part-cmd',
+      'secret reasoning text',
+    ]) {
+      assert.ok(!blob.includes(secret), `leaked secret: ${secret}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('opencode parser: mixed v1 and v2 tables in one DB merge and dedupe', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clausage-oc-mixed-'));
+  try {
+    const spec = 'node:sqlite';
+    const { DatabaseSync } = (await import(spec)) as {
+      DatabaseSync: new (p: string) => {
+        exec(sql: string): void;
+        prepare(sql: string): { run(...a: unknown[]): unknown };
+        close(): void;
+      };
+    };
+    const db = new DatabaseSync(join(dir, 'opencode.db'));
+    db.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, title TEXT, directory TEXT,
+        version TEXT, time_created INTEGER, time_updated INTEGER);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+      CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, title TEXT, directory TEXT,
+        version TEXT, time_created INTEGER, time_updated INTEGER);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+        time_created INTEGER, time_updated INTEGER, data TEXT);
+      CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+        type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL,
+        PRIMARY KEY (message_id, ordinal));
+    `);
+    db.prepare('INSERT INTO session VALUES (?,?,?,?,?,?,?,?)').run('ses_1', 'global', null, 'Old', '/synthetic/m', '1.18.25', T0, T0 + 1000);
+    db.prepare('INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?)').run('ses_2', 'global', null, 'New', '/synthetic/m', '2.4.1', T0 + 5000, T0 + 9000);
+    db.prepare('INSERT INTO message VALUES (?,?,?,?,?)').run('msg_1', 'ses_1', T0, T0 + 500, JSON.stringify(asst()));
+    // duplicate msg_1 in v2 plus new msg_2
+    db.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)').run(
+      'msg_1',
+      'ses_1',
+      'assistant',
+      1,
+      T0,
+      T0 + 500,
+      JSON.stringify({ time: { created: T0, completed: T0 + 500 }, model: { id: 'grok-4.6', providerID: 'xai' }, cost: 0.01, tokens: { input: 100, output: 50, reasoning: 10, cache: { read: 1000, write: 0 } } }),
+    );
+    db.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)').run(
+      'msg_2',
+      'ses_2',
+      'assistant',
+      1,
+      T0 + 5000,
+      T0 + 7000,
+      JSON.stringify({ time: { created: T0 + 5000, completed: T0 + 7000 }, model: { id: 'claude-sonnet-5-5', providerID: 'anthropic' }, cost: 0.02, tokens: { input: 10, output: 20, reasoning: 0, cache: { read: 0, write: 0 } } }),
+    );
+    db.close();
+
+    const warns: string[] = [];
+    const r = await opencodeParser.load({ paths: { opencode: [dir] }, warn: (m) => warns.push(m) });
+    assert.deepEqual(warns, []);
+    assert.deepEqual(r.events.map((e) => e.id).sort(), ['opencode:msg_1', 'opencode:msg_2']);
+    assert.deepEqual(r.sessions.map((s) => s.sessionId).sort(), ['ses_1', 'ses_2']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

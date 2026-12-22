@@ -203,7 +203,11 @@ const TOOLS: ToolDef[] = [
           plan: s.planType ?? null,
           fiveHour: win(s.fiveHour),
           weekly: win(s.weekly),
-          extra: s.extra.map((x) => ({ label: x.label, ...win(x) })),
+          extra: s.extra.map((x) => ({
+            label: x.label,
+            ...win(x),
+            ...(x.shareOfWeekly ? { percentOfWeeklyUsed: round(x.shareOfWeekly.usedPercent, 1), percentOfWeeklyAllowed: round(x.shareOfWeekly.allowancePercent, 1) } : {}),
+          })),
           recentLimitHits: s.hits.slice(0, 5).map((h) => ({ at: new Date(h.timestamp).toISOString(), kind: h.kind ?? null })),
           savedResetsAvailable: s.resets?.availableCount ?? null,
         })),

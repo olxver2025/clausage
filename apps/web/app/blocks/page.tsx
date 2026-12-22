@@ -9,6 +9,8 @@ import { UsageLimits } from "@/components/blocks/UsageLimits";
 import { KpiTile } from "@/components/charts/KpiTile";
 import { PageHeader, Panel } from "@/components/Panel";
 import { PanelSkeleton } from "@/components/Skeleton";
+import { AUTOSTART_TOOLS, loadAutostartConfig, loadAutostartState, planAutostart, type ToolLimitStatus } from "@clausage/core";
+import type { AutostartView } from "@/components/blocks/AutostartSwitch";
 import { getFilters, getLimitStatus, getUsage, reportFrom } from "@/lib/data";
 import "./blocks.css";
 import { describeRange } from "@/lib/filters";
@@ -128,7 +130,36 @@ async function LimitsContent({ searchParams }: { searchParams: SearchParams }) {
           </Link>
         </span>
       </div>
-      <UsageLimits tools={tools} now={now} timeZone={timezone} claude={claude} />
+      <UsageLimits tools={tools} now={now} timeZone={timezone} claude={claude} autostart={autostartViews(tools, now, timezone)} />
     </section>
   );
+}
+
+const AUTOSTART_VIA: Record<(typeof AUTOSTART_TOOLS)[number], string> = { "claude-code": "Claude Code (Haiku)", codex: "Codex" };
+
+/** The auto-start toggle's state for each shown tool that supports it. */
+function autostartViews(tools: ToolLimitStatus[], now: number, tz: string): Partial<Record<ToolLimitStatus["tool"], AutostartView>> {
+  const config = loadAutostartConfig();
+  const state = loadAutostartState();
+  const out: Partial<Record<ToolLimitStatus["tool"], AutostartView>> = {};
+  for (const tool of AUTOSTART_TOOLS) {
+    const status = tools.find((t) => t.tool === tool);
+    if (!status) continue;
+    const s = state[tool];
+    const plan = planAutostart(tool, status, s, now);
+    const last = s?.lastStartedAt !== undefined ? `Last started a window ${formatRelative(s.lastStartedAt, now)}.` : "";
+    const next =
+      plan.reason === "Weekly limit reached"
+        ? "Paused: the weekly limit is used up."
+        : plan.nextStartAt !== undefined && plan.nextStartAt > now + 30_000
+          ? `Starts the next window at ${formatTime(plan.nextStartAt, tz)} (${formatRelative(plan.nextStartAt, now)}).`
+          : "Starting a new window…";
+    out[tool] = {
+      enabled: config.tools[tool] === true,
+      via: AUTOSTART_VIA[tool],
+      status: [next, last].filter(Boolean).join(" "),
+      ...(s?.lastError ? { error: `Last try failed: ${s.lastError}` } : {}),
+    };
+  }
+  return out;
 }

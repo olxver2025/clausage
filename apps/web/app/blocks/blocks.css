@@ -19,4 +19,33 @@
     opacity: 0.28;
     background: repeating-linear-gradient(-45deg, var(--fill) 0 3px, transparent 3px 6px);
   }
+  /* a scoped limit's share of the weekly limit (Fable), drawn over the weekly fill */
+  .limit-share {
+    position: absolute;
+    inset-block: 0;
+    border-radius: inherit;
+    background: color-mix(in oklab, var(--fill) 55%, var(--text));
+  }
+  /* where a scoped limit's allowance ends on the weekly meter */
+  .limit-cap {
+    position: absolute;
+    inset-block: 0;
+    width: 2px;
+    margin-inline-start: -1px;
+    background: var(--text-2);
+  }
+  /* "26.8M · $19.20 · resets 03:30" */
+  .limit-meta > * + *::before {
+    content: "·";
+    margin-inline: 0.375rem;
+  }
+  .limit-swatch {
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    margin-inline-end: 0.25rem;
+    border-radius: 2px;
+    vertical-align: baseline;
+    background: color-mix(in oklab, var(--fill) 55%, var(--text));
+  }
 }

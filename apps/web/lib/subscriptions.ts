@@ -67,6 +67,12 @@ export const SUBSCRIPTION_PLANS: Partial<Record<ToolId, SubscriptionPlan[]>> = {
     { id: "copilot-max", name: "Copilot Max", monthlyUSD: 100, source: copilot },
     { id: "copilot-business", name: "Copilot Business / Enterprise", monthlyUSD: null, source: copilot, note: "Priced through sales; enter your seat cost." },
   ],
+  antigravity: [
+    { id: "antigravity-free", name: "Google Free", monthlyUSD: 0, source: google },
+    { id: "antigravity-pro", name: "Google AI Pro", monthlyUSD: 19.99, source: google },
+    { id: "antigravity-ultra-5", name: "Google AI Ultra 5×", monthlyUSD: 99.99, source: google },
+    { id: "antigravity-ultra-20", name: "Google AI Ultra 20×", monthlyUSD: 199.99, source: google },
+  ],
 };
 
 export interface Subscription {
@@ -90,7 +96,7 @@ export function monthlyPrice(tool: ToolId, subscription: Subscription): number |
 export function parseSubscriptions(value: unknown): Subscriptions {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const result: Subscriptions = {};
-  for (const tool of ["codex", "claude-code", "grok", "gemini", "opencode", "hermes", "openclaw", "pi", "amp", "qwen", "copilot", "aider"] as const) {
+  for (const tool of ["codex", "claude-code", "grok", "gemini", "opencode", "hermes", "openclaw", "pi", "amp", "qwen", "copilot", "aider", "antigravity"] as const) {
     const s = (value as Record<string, unknown>)[tool];
     if (!s || typeof s !== "object") continue;
     const { planId, billing, overrideUSD } = s as Record<string, unknown>;

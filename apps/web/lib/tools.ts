@@ -13,6 +13,7 @@ export const TOOL_IDS = [
   "qwen",
   "copilot",
   "aider",
+  "antigravity",
 ] as const satisfies readonly ToolId[];
 
 export const TOOL_LABELS: Record<ToolId, string> = {
@@ -28,6 +29,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   qwen: "Qwen Code",
   copilot: "Copilot CLI",
   aider: "Aider",
+  antigravity: "Antigravity",
 };
 
 export const TOOL_SHORT_LABELS: Record<ToolId, string> = {
@@ -43,6 +45,7 @@ export const TOOL_SHORT_LABELS: Record<ToolId, string> = {
   qwen: "Qwen",
   copilot: "Copilot",
   aider: "Aider",
+  antigravity: "Antigravity",
 };
 
 export const TOOL_COLOR_VARS: Record<ToolId, string> = {
@@ -58,6 +61,7 @@ export const TOOL_COLOR_VARS: Record<ToolId, string> = {
   qwen: "--tool-qwen",
   copilot: "--tool-copilot",
   aider: "--tool-aider",
+  antigravity: "--tool-antigravity",
 };
 
 export function toolColor(tool: ToolId): string {
@@ -94,6 +98,8 @@ const ALIASES: Record<string, ToolId> = {
   "copilot-cli": "copilot",
   "github-copilot": "copilot",
   aider: "aider",
+  antigravity: "antigravity",
+  agy: "antigravity",
 };
 
 export function parseToolId(value: string): ToolId | undefined {
