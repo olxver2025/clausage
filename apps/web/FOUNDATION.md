@@ -21,6 +21,8 @@ Router hooks (`client/router.tsx`): `Link`, `router.push/replace/refresh/prefetc
 
 Changes go through `lib/actions.ts` (browser) to `server/actions.ts` as `POST /api/action/<name>`, and refresh the page.
 
+`server/autostart.ts` runs core's auto-start scheduler for as long as the server does (`server/index.ts`, and `vite.config.ts` in dev). It sends nothing until auto-start is on for a tool; `wakeAutostart()` makes it look again after the setting changed.
+
 **Requests:** the server listens on 127.0.0.1 and ::1 only unless `--host` is given. It answers only local host names, and accepts changes only from its own origin (`server/app.ts`).
 
 ## server/data.ts
@@ -32,6 +34,7 @@ Changes go through `lib/actions.ts` (browser) to `server/actions.ts` as `POST /a
 | `getReport(kind, filters, opts?)` | `getUsage` followed by `reportFrom`. |
 | `getInsights(filters, now?, sessionRows?)` | Month-end forecast and unusual days and sessions. |
 | `getLimitStatus(filters, wait?)` | Limit windows per tool. Doesn't wait for a provider's answer unless `wait` is set: `checking` says one is on its way, and the client then loads the page again. |
+| `getAutostartLimitStatus(tools)` | Limit status for the auto-start scheduler: every computer, waiting for the providers' answers. |
 | `getCodexRateLimits(fresh?)` | `CodexRateLimits \| null` (primary and secondary windows: `used_percent`, `window_minutes`, `resets_at` in epoch seconds; `plan_type`). Cached for 30s. Never includes balances. |
 | `getSourcesSummary()` | `{sources, pricing, warnings, loadedAt, timezone}` for all tools and all time. Used by the footer. |
 | `clearUsageCache()` | Checks the logs and settings again on the next load. Only files that changed are read. |

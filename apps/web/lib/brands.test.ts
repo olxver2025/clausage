@@ -10,6 +10,7 @@ describe("modelOrg", () => {
     ["o3-mini", "openai"],
     ["grok-code-fast-1", "xai"],
     ["gemini-3-pro-preview", "google"],
+    ["gemini-4-neon-medium", "google"],
     ["deepseek-v3.2", "deepseek"],
     ["qwen3-coder-plus", "qwen"],
     ["kimi-k2-thinking", "moonshot"],

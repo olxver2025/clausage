@@ -1,6 +1,6 @@
 # clausage
 
-A [ccusage](https://github.com/ryoppippi/ccusage)-style usage tracker for agentic coding tools. It reads the local logs of **Claude Code**, **OpenAI Codex**, **Grok Build**, **OpenCode**, **Hermes Agent**, **OpenClaw**, **Pi**, **Gemini CLI**, **Amp**, **Qwen Code**, **GitHub Copilot CLI** and **Aider** (opt-in analytics log), optionally combined across several computers, and reports tokens, cost and active time per day, week, month, session, 5-hour billing block, model, project and tool.
+A [ccusage](https://github.com/ryoppippi/ccusage)-style usage tracker for agentic coding tools. It reads the local logs of **Claude Code**, **OpenAI Codex**, **Grok Build**, **OpenCode**, **Hermes Agent**, **OpenClaw**, **Pi**, **Gemini CLI**, **Amp**, **Qwen Code**, **GitHub Copilot CLI**, **Aider** (opt-in analytics log) and **Google Antigravity**, optionally combined across several computers, and reports tokens, cost and active time per day, week, month, session, 5-hour billing block, model, project and tool.
 
 Everything runs locally. The only network request is the LiteLLM price list (skip it with `--offline`). clausage reads metadata and token counts only. It never reads, stores or prints prompt or response text, credentials, `auth.json` or API keys, except the opt-in Claude limits check, which uses the Claude Code login for that one request (see Usage limits). Session titles are the one exception: they are shown when the tool stores one, and some tools build the title from your first prompt. Tool calls are counted by tool name (`Bash`, `apply_patch`, `mcp__github__create_pr`); their arguments, inputs and outputs are never read.
 
@@ -58,6 +58,7 @@ clausage codex daily           # ccusage-style "<tool> <command>" also works
 | `statusline` | One line of limits and spend for a status bar. See Status line |
 | `export` | Every normalised usage event as CSV (default), TSV, JSON Lines or JSON. See Export |
 | `mcp` | Model Context Protocol server on stdio. See MCP server |
+| `autostart` | Start the next 5-hour window as soon as the last one resets (`on`, `off`, `run`, `watch`; `-t claude,codex`). See Auto-start |
 | `help` | Help; `clausage <command> --help` for command options |
 
 ### Options
@@ -65,7 +66,7 @@ clausage codex daily           # ccusage-style "<tool> <command>" also works
 | Flag | Meaning |
 |---|---|
 | `-s, --since <date>` / `-u, --until <date>` | Inclusive date range, `YYYYMMDD` or `YYYY-MM-DD`, in the report timezone |
-| `-t, --tool <list>` | `claude`, `codex`, `grok`, `opencode`, `hermes`, `openclaw`, `pi`, `gemini`, `amp`, `qwen`, `copilot`, `aider` (aliases `claude-code`, `cc`, `oc`, `qwen-code`, `copilot-cli`). Comma-separated or repeatable |
+| `-t, --tool <list>` | `claude`, `codex`, `grok`, `opencode`, `hermes`, `openclaw`, `pi`, `gemini`, `amp`, `qwen`, `copilot`, `aider`, `antigravity` (aliases `claude-code`, `cc`, `oc`, `qwen-code`, `copilot-cli`, `agy`). Comma-separated or repeatable |
 | `--local` | Only this computer; ignore other computers in the sync folder |
 | `-j, --json` | Print the report object as JSON (includes `warnings`) |
 | `-f, --format <fmt>` | `table` (default), `json`, `csv`, `tsv` or `jsonl`. With `--breakdown`, CSV has one line per model |
@@ -155,6 +156,7 @@ Global options (`--offline`, `-t`, `--local`, `-z`, `-m`) set the defaults; pars
 | Qwen Code | `~/.qwen/projects/*/chats/*.jsonl` | `QWEN_RUNTIME_DIR`, `QWEN_HOME`, `QWEN_DATA_DIR`, `--path qwen=…` |
 | Copilot CLI | `~/.copilot` (`session-store.db`, `session-state/*/events.jsonl`) | `COPILOT_HOME`, `--path copilot=…` |
 | Aider | opt-in analytics log only: `$AIDER_ANALYTICS_LOG` or `~/.aider/analytics.jsonl` | `AIDER_ANALYTICS_LOG`, `--path aider=<file\|dir>` |
+| Antigravity | `~/.gemini/antigravity` and `~/.gemini/antigravity-cli` (`brain/*/.system_generated/logs/transcript.jsonl`, `conversation_summaries.db` for titles and projects) | `ANTIGRAVITY_HOME`, `AGY_HOME`, `--path antigravity=…` |
 
 The databases are opened read-only. If an OpenCode database is locked, a temporary copy is opened instead and deleted afterwards. Files that clausage never opens include prompt history files, `auth.json`, `config.toml`, credential tables and search indexes.
 
@@ -210,12 +212,13 @@ Field mappings, sources and what is never opened are documented in [docs/formats
 - **OpenClaw / Pi:** one event per assistant message `usage` (`input` already excludes cache; `output` includes reasoning); recorded `cost.total` is used. OpenClaw 2026.8+ transcripts are read from its per-agent SQLite store.
 - **Gemini CLI:** `input` includes cached tokens, so input = `input − cached`; output = `output + thoughts`. No recorded cost.
 
-### Amp, Qwen Code, Copilot CLI and Aider
-Details in [docs/formats/amp.md](docs/formats/amp.md), [docs/formats/qwen.md](docs/formats/qwen.md), [docs/formats/copilot.md](docs/formats/copilot.md) and [docs/formats/aider.md](docs/formats/aider.md). In short:
+### Amp, Qwen Code, Copilot CLI, Aider and Antigravity
+Details in [docs/formats/amp.md](docs/formats/amp.md), [docs/formats/qwen.md](docs/formats/qwen.md), [docs/formats/copilot.md](docs/formats/copilot.md), [docs/formats/aider.md](docs/formats/aider.md) and [docs/formats/antigravity.md](docs/formats/antigravity.md). In short:
 - **Amp:** one event per `usageLedger` event (cache split from the message it points at), or per assistant message `usage` when a thread has no ledger. `inputTokens` is already uncached. Amp credits are not converted to USD. Newer Amp versions keep threads on ampcode.com; point `--path amp=` at exported `T-*.json` files to read those.
 - **Qwen Code:** one event per `assistant` record's `usageMetadata`. `promptTokenCount` includes the cache read, so input = `prompt − cached`; whether reasoning is already inside `candidatesTokenCount` follows Qwen's own rule (the total decides, else the auth type). Cache writes are not persisted, so they count as input. Records are deduped by `uuid`; titles come from `custom_title` records.
 - **Copilot CLI:** per-call rows from `session-store.db` `assistant_usage_events` (input includes both cache buckets and is reduced by them; `total_nano_aiu / 1e11` is the recorded USD cost). Sessions without rows fall back to the cumulative `session.shutdown` `modelMetrics`, reported as the difference between consecutive shutdowns, dated at each shutdown. Per-call `assistant.usage` events are never written to disk.
 - **Aider:** Aider keeps no token counts by default. With `--analytics-log <file>` (or `AIDER_ANALYTICS_LOG`) it logs a `message_send` event per reply with `prompt_tokens`, `completion_tokens` and its own `cost` estimate, which clausage reads (cache is not split out; each `launched` event starts a session; no project). The chat history markdown is never opened.
+- **Antigravity:** one event per transcript step with token counts (`input_tokens` already excludes the cache; output includes thinking). Steps are deduped by `step_index`. Effort suffixes such as `-medium` are dropped from Gemini model names before pricing. No recorded cost.
 - **Not supported:** Cursor keeps usage on its servers (the local `state.vscdb` composer data has no reliable token counts), and Kiro mostly persists zero token counts, so either would need estimates from message text.
 
 ## Multiple computers
@@ -257,6 +260,14 @@ To stop syncing on a computer, clear its sync folder in Settings or run `clausag
 - **Pace:** the share used so far ÷ time elapsed in the window, extrapolated to the reset; the dashboard warns when that reaches 100% before the reset.
 - **Saved resets:** Blocks & limits checks Codex through the installed, signed-in `codex app-server` and Claude through its opt-in usage connection, at most once a minute while the dashboard loads usage. It shows available reset counts, grant labels and expiration dates. Codex account snapshots are kept in `~/.cache/clausage/codex-usage.jsonl`; Claude's existing history also stores reset grants. Only normalized usage and reset metadata are retained; account and grant identifiers are hashed. No reset is ever redeemed by clausage. Missing data, failed checks and Grok's unsupported reset availability are shown as unknown, not zero.
 - **Unexpected resets:** a drop of at least 10 percentage points, observed more than five minutes before the prior scheduled reset, triggers a comparison of saved-reset grants. A falling grant counter confirms use; a disappearing, unexpired Codex grant with a lower balance indicates likely use. Otherwise the cause remains unconfirmed: a provider-wide reset or quota adjustment is possible. Scheduled refreshes, plan changes and different account fingerprints/computers aren't compared as redemptions. The latest five detected drops in the last 35 days appear on each tool's card; the time is when the drop was observed. Detection needs before-and-after reports, and cannot reconstruct an unseen reset between polls. Claude opaque-token rotation starts a new account fingerprint. Windows containing detected resets are excluded from capacity estimates.
+
+### Auto-start
+A 5-hour window only starts with a request, so the time between a reset and your next request can't be used. Turn on **Auto-start next window** on a Claude Code or Codex card in **Blocks & limits** (or run `clausage autostart on`), and clausage sends one short message through that tool's own CLI a minute after the window resets, so the next window starts right away:
+
+- Claude Code: `claude -p "Reply with just the word: ok" --model haiku --tools "" --strict-mcp-config`
+- Codex: `codex exec --skip-git-repo-check --sandbox read-only "Reply with just the word: ok"`
+
+Both run in `~/.cache/clausage/autostart`, so these requests appear as their own project. Whether a window is active comes from the same status the card shows (the reported window, or the 5-hour block from the logs). clausage never sends twice within 10 minutes, retries a failed send after 15, and skips while the weekly limit is used up. The dashboard server checks while it runs; without it, keep `clausage autostart watch` running, or call `clausage autostart run` from cron or launchd every few minutes. The setting is saved under `autostart` in `config.json`, and the last attempt per tool in `~/.cache/clausage/autostart-state.json`.
 
 ### Billing blocks
 - **Start:** a block starts at the first request, floored to the UTC hour.
@@ -328,7 +339,7 @@ Pages:
 **Live updates:** open pages re-read the logs every 30 seconds by default (10 s to 5 min, or off, in Settings) without dimming the page, and totals roll to their new values. Only changed log files are parsed again. Hidden tabs pause unless you turn on background updates. The sidebar shows when the data was last updated.
 
 Filters live in the URL, so every view can be shared and refreshed:
-- `tools=claude-code,codex` (aliases `claude`, `cc`, `grok`, `oc`, `hermes`, `openclaw`, `pi`, `gemini`, `amp`, `qwen`, `copilot`, `aider`)
+- `tools=claude-code,codex` (aliases `claude`, `cc`, `grok`, `oc`, `hermes`, `openclaw`, `pi`, `gemini`, `amp`, `qwen`, `copilot`, `aider`, `antigravity`)
 - `range=7d|30d|90d|all|custom` (default `30d`), with `since` and `until` as `YYYY-MM-DD`
 - `tz` (an IANA zone, `UTC` or `local`), `mode=auto|calculate|display`, `group=daily|weekly|monthly`, `project=<substring>`, `machines=<name,…>`, `subagents=0`
 

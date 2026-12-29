@@ -14,9 +14,10 @@
 import { buildBlocks, dateKey, startOfDay, resolveTimezone } from './aggregate.js';
 import { readStored, writeStored } from './sync.js';
 import type { BlockMeta } from './aggregate.js';
-import type { LimitHit, LimitSnapshot, LimitWindow, ToolId, UsageEvent } from './types.js';
+import type { LimitHit, LimitSnapshot, LimitWindow, ToolId, UsageEvent, WeeklyShare } from './types.js';
 import { TOOL_IDS } from './types.js';
 import { detectUsageResets, type UsageResetEvent } from './usage-resets.js';
+import { reportedLimitWindow } from './limit-windows.js';
 import type { ResetAvailability } from './types.js';
 
 const HOUR = 3_600_000;
@@ -99,6 +100,8 @@ export interface WindowStatus {
   usedPercent?: number;
   /** where usedPercent comes from */
   source?: LimitSource;
+  /** for a scoped weekly limit drawn from the weekly limit: its share of the weekly limit */
+  shareOfWeekly?: WeeklyShare;
   /** the configured token limit (source 'configured') */
   limitTokens?: number;
   /** epoch ms of the tool's report (source 'reported') */
@@ -123,6 +126,8 @@ export interface CapacityEstimate {
 export interface ToolLimitStatus {
   tool: ToolId;
   planType?: string;
+  /** The provider reports a weekly allowance without a five-hour limit. */
+  weeklyOnly?: boolean;
   fiveHour: WindowStatus | null;
   weekly: WindowStatus | null;
   /** estimated size of a full window from reported history (tools that report limits only) */
@@ -194,7 +199,7 @@ function project(status: WindowStatus, now: number): void {
  * the canonical (latest) reset time of its window.
  */
 function windowKeys(snapshots: LimitSnapshot[], which: 'primary' | 'secondary'): Map<number, number> {
-  const resets = [...new Set(snapshots.map((s) => s[which]?.resetsAt).filter((r): r is number => r !== undefined))].sort((a, b) => a - b);
+  const resets = [...new Set(snapshots.map((s) => reportedLimitWindow(s, which)?.resetsAt).filter((r): r is number => r !== undefined))].sort((a, b) => a - b);
   const canonical = new Map<number, number>();
   let group: number[] = [];
   const close = () => {
@@ -229,7 +234,7 @@ export function estimateCapacity(
   const keys = windowKeys(snapshots, which);
   const lastByWindow = new Map<number, { snap: LimitSnapshot; w: LimitWindow }>();
   for (const s of snapshots) {
-    const w = s[which];
+    const w = reportedLimitWindow(s, which);
     if (!w || w.usedPercent < 10) continue;
     const key = keys.get(w.resetsAt) ?? w.resetsAt;
     const prev = lastByWindow.get(key);
@@ -322,10 +327,14 @@ export function limitStatus(input: LimitStatusInput): ToolLimitStatus[] {
     const snaps = snapsByTool.get(tool) ?? [];
     const cfg = config[tool];
     const latest = snaps[snaps.length - 1];
+    const fiveHour = latest && reportedLimitWindow(latest, 'primary');
+    const weekly = latest && reportedLimitWindow(latest, 'secondary');
+    const weeklyOnly = tool === 'codex' && !fiveHour && !!weekly;
     const account = snaps.filter((s) => s.accountKey || s.resets).at(-1);
     const resetEvents = detectUsageResets(snaps, now);
     const out: ToolLimitStatus = {
       tool,
+      ...(weeklyOnly ? { weeklyOnly: true } : {}),
       fiveHour: null,
       weekly: null,
       extra: [],
@@ -338,10 +347,10 @@ export function limitStatus(input: LimitStatusInput): ToolLimitStatus[] {
     };
 
     // 5-hour window
-    if (latest?.primary) {
-      out.fiveHour = reportedWindow('five_hour', latest, latest.primary, events, now);
+    if (latest && fiveHour) {
+      out.fiveHour = reportedWindow('five_hour', latest, fiveHour, events, now);
       out.fiveHourCapacity = estimateCapacity(events, snaps, 'primary', now);
-    } else {
+    } else if (!weeklyOnly) {
       const active = buildBlocks(events, { sessionLengthHours: 5, now, breakdown: false })
         .map((r) => r.meta as unknown as BlockMeta)
         .find((m) => m?.isActive);
@@ -363,12 +372,14 @@ export function limitStatus(input: LimitStatusInput): ToolLimitStatus[] {
       const model = x.key.replace(/^seven_day_|^five_hour_/, '').replace(/_/g, '-');
       const own = events.filter((e) => e.model.toLowerCase().includes(model));
       const kind = x.window.windowMinutes <= 300 ? 'five_hour' : 'weekly';
-      out.extra.push({ ...reportedWindow(kind, latest!, x.window, own, now), label: x.label });
+      const w: WindowStatus = { ...reportedWindow(kind, latest!, x.window, own, now), label: x.label };
+      if (x.shareOfWeekly && w.source === 'reported') w.shareOfWeekly = x.shareOfWeekly;
+      out.extra.push(w);
     }
 
     // weekly window
-    if (latest?.secondary) {
-      out.weekly = reportedWindow('weekly', latest, latest.secondary, events, now);
+    if (latest && weekly) {
+      out.weekly = reportedWindow('weekly', latest, weekly, events, now);
       out.weeklyCapacity = estimateCapacity(events, snaps, 'secondary', now);
     } else {
       const fixed = cfg?.weeklyResetDay !== undefined;
@@ -400,7 +411,7 @@ export function reportedWindows(limits: LimitSnapshot[] | undefined): Map<ToolId
     const m = new Map<number, { start: number; end: number; peakPercent: number }>();
     out.set(tool, m);
     for (const s of snaps) {
-      const w = s.primary;
+      const w = reportedLimitWindow(s, 'primary');
       if (!w) continue;
       const key = keys.get(w.resetsAt) ?? w.resetsAt;
       const cur = m.get(key);

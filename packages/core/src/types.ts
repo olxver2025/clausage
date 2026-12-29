@@ -10,7 +10,8 @@ export type ToolId =
   | 'amp'
   | 'qwen'
   | 'copilot'
-  | 'aider';
+  | 'aider'
+  | 'antigravity';
 
 export const TOOL_IDS: readonly ToolId[] = [
   'claude-code',
@@ -25,6 +26,7 @@ export const TOOL_IDS: readonly ToolId[] = [
   'qwen',
   'copilot',
   'aider',
+  'antigravity',
 ];
 
 export const TOOL_LABELS: Record<ToolId, string> = {
@@ -40,6 +42,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   qwen: 'Qwen Code',
   copilot: 'Copilot CLI',
   aider: 'Aider',
+  antigravity: 'Antigravity',
 };
 
 /**
@@ -150,6 +153,16 @@ export interface LimitWindow {
   resetsAt: number;
 }
 
+/**
+ * A scoped weekly limit (e.g. Claude's Fable limit) that is a capped share of the all-models
+ * weekly limit rather than extra capacity: `usedPercent` of the weekly limit is used by it, out of
+ * an allowance of `allowancePercent` of the weekly limit.
+ */
+export interface WeeklyShare {
+  usedPercent: number;
+  allowancePercent: number;
+}
+
 /** A tool's own report of how much of its usage limits is used, at one moment. */
 export interface LimitSnapshot {
   tool: ToolId;
@@ -161,7 +174,7 @@ export interface LimitSnapshot {
   secondary?: LimitWindow;
   planType?: string;
   /** further windows the tool reports, e.g. a model-specific weekly limit */
-  extra?: Array<{ key: string; label: string; window: LimitWindow }>;
+  extra?: Array<{ key: string; label: string; window: LimitWindow; shareOfWeekly?: WeeklyShare }>;
   machine?: string;
   /** Non-reversible account fingerprint; prevents comparing different accounts. */
   accountKey?: string;

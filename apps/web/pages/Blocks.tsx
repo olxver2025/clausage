@@ -21,7 +21,7 @@ export function Blocks({ model }: { model: BlocksModel }) {
         description={`Usage against each tool's 5-hour and weekly limits, and ${BLOCK_HOURS}-hour blocks (the provider's reported windows where it reports them)`}
       />
       <div className="grid gap-4">
-        <LimitsContent limits={model.limits} />
+        <LimitsContent limits={model.limits} autostart={model.autostart} />
         <BlocksContent model={model} />
       </div>
     </>
@@ -80,7 +80,7 @@ function BlocksContent({ model: { filters, now, timezone: tz, active, last, stat
   );
 }
 
-function LimitsContent({ limits: { tools, now, timezone, claude } }: { limits: BlocksModel["limits"] }) {
+function LimitsContent({ limits: { tools, now, timezone, claude }, autostart }: Pick<BlocksModel, "limits" | "autostart">) {
   const hits = tools.reduce((n, t) => n + t.hits.length, 0);
   return (
     <section aria-labelledby="limits-heading" className="grid gap-3">
@@ -95,7 +95,7 @@ function LimitsContent({ limits: { tools, now, timezone, claude } }: { limits: B
           </Link>
         </span>
       </div>
-      <UsageLimits tools={tools} now={now} timeZone={timezone} claude={claude} />
+      <UsageLimits tools={tools} now={now} timeZone={timezone} claude={claude} autostart={autostart} />
     </section>
   );
 }

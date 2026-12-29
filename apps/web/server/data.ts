@@ -12,7 +12,6 @@ import {
   loadSyncConfig,
   readCodexRateLimits,
   reportedWindows,
-  PARSERS,
   resolveTimezone,
   startOfDay,
   type BuildReportOptions,
@@ -115,8 +114,7 @@ export function loadOptionsFor(filters: Filters): LoadUsageOptions {
   return {
     sync: syncConfig(),
     machines: filters.machines,
-    // Only tools the installed core can parse (the web app may list tools a stale core build lacks).
-    tools: filters.tools.filter((t) => t in PARSERS),
+    tools: filters.tools,
     since: filters.since ? startOfDay(filters.since, timezone) : undefined,
     until: filters.until ? endOfDay(filters.until, timezone) : undefined,
     mode: filters.mode,
@@ -364,6 +362,11 @@ export async function getLimitStatus(filters: Filters, wait = false): Promise<Li
   const codex = tools.find((t) => t.tool === "codex");
   if (codex && codexResult && !codexResult.ok) codex.resetError = codexResult.error;
   return { tools, now: asOf, timezone: recent.timezone, claude, checking: Boolean(claudeLive?.checking || codexLive?.checking) };
+}
+
+/** Limit status for the auto-start scheduler: every computer, with the providers' own answers. */
+export async function getAutostartLimitStatus(tools: ToolId[]): Promise<ToolLimitStatus[]> {
+  return (await getLimitStatus(parseFilters({ range: "30d", tools: tools.join(",") }), true)).tools;
 }
 
 export async function getDetectedSubscriptions(): Promise<{ detected: DetectedSubscriptions; checking: boolean }> {

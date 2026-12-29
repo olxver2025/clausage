@@ -251,38 +251,36 @@ function tableColumns(db: Db, table: string): Set<string> {
   }
 }
 
-function readSqlite(db: Db, raw: RawData, warn: (m: string) => void, path: string): void {
-  const sCols = tableColumns(db, 'session');
-  const mCols = tableColumns(db, 'message');
-  const pCols = tableColumns(db, 'part');
-  const projCols = tableColumns(db, 'project');
-  if (!mCols.has('data') || !mCols.has('session_id')) {
-    warn(`opencode: ${path} has no message table; skipped`);
-    return;
+function readSessionTable(db: Db, table: string, sCols: Set<string>, projCols: Set<string>, raw: RawData): void {
+  if (!sCols.has('id')) return;
+  const col = (c: string) => (sCols.has(c) ? `s.${c}` : 'NULL');
+  const joinProject = sCols.has('project_id') && projCols.has('worktree');
+  const sql = `SELECT s.id AS id, ${col('parent_id')} AS parent_id, ${col('title')} AS title,
+      ${col('directory')} AS directory, ${col('version')} AS version,
+      ${col('time_created')} AS time_created, ${col('time_updated')} AS time_updated,
+      ${joinProject ? 'p.worktree' : 'NULL'} AS worktree
+    FROM ${table} s ${joinProject ? 'LEFT JOIN project p ON p.id = s.project_id' : ''}`;
+  for (const r of db.prepare(sql).all() as Array<Record<string, unknown>>) {
+    addSession(raw, {
+      id: String(r.id),
+      parentId: str(r.parent_id),
+      title: str(r.title),
+      directory: str(r.directory),
+      worktree: str(r.worktree),
+      version: str(r.version),
+      timeCreated: num(r.time_created),
+      timeUpdated: num(r.time_updated),
+    });
   }
+}
 
-  if (sCols.has('id')) {
-    const col = (c: string) => (sCols.has(c) ? `s.${c}` : 'NULL');
-    const joinProject = sCols.has('project_id') && projCols.has('worktree');
-    const sql = `SELECT s.id AS id, ${col('parent_id')} AS parent_id, ${col('title')} AS title,
-        ${col('directory')} AS directory, ${col('version')} AS version,
-        ${col('time_created')} AS time_created, ${col('time_updated')} AS time_updated,
-        ${joinProject ? 'p.worktree' : 'NULL'} AS worktree
-      FROM session s ${joinProject ? 'LEFT JOIN project p ON p.id = s.project_id' : ''}`;
-    for (const r of db.prepare(sql).all() as Array<Record<string, unknown>>) {
-      addSession(raw, {
-        id: String(r.id),
-        parentId: str(r.parent_id),
-        title: str(r.title),
-        directory: str(r.directory),
-        worktree: str(r.worktree),
-        version: str(r.version),
-        timeCreated: num(r.time_created),
-        timeUpdated: num(r.time_updated),
-      });
-    }
-  }
-
+function readSqliteV1(
+  db: Db,
+  raw: RawData,
+  warn: (m: string) => void,
+  path: string,
+  pCols: Set<string>,
+): void {
   // step-finish aggregates per message (only relevant when a message has >1 steps)
   const steps = new Map<string, StepAgg>();
   if (pCols.has('data') && pCols.has('message_id')) {
@@ -372,6 +370,159 @@ function readSqlite(db: Db, raw: RawData, warn: (m: string) => void, path: strin
       steps: steps.get(id),
     });
   }
+}
+
+function readSqliteV2(
+  db: Db,
+  raw: RawData,
+  warn: (m: string) => void,
+  path: string,
+  smCols: Set<string>,
+  spCols: Set<string>,
+): void {
+  const steps = new Map<string, StepAgg>();
+  if (spCols.has('data') && spCols.has('message_id')) {
+    const stepWhere = spCols.has('type')
+      ? `type = 'step-finish' AND json_valid(data)`
+      : `CASE WHEN json_valid(data) THEN json_extract(data,'$.type') END = 'step-finish'`;
+    const stepSql = `SELECT message_id AS mid, COUNT(*) AS n,
+        SUM(COALESCE(json_extract(data,'$.tokens.input'),0)) AS input,
+        SUM(COALESCE(json_extract(data,'$.tokens.output'),0)) AS output,
+        SUM(COALESCE(json_extract(data,'$.tokens.reasoning'),0)) AS reasoning,
+        SUM(COALESCE(json_extract(data,'$.tokens.cache.read'),0)) AS cache_read,
+        SUM(COALESCE(json_extract(data,'$.tokens.cache.write'),0)) AS cache_write,
+        SUM(COALESCE(json_extract(data,'$.cost'),0)) AS cost
+      FROM session_part WHERE ${stepWhere} GROUP BY message_id`;
+    for (const r of db.prepare(stepSql).all() as Array<Record<string, unknown>>) {
+      steps.set(String(r.mid), {
+        count: num(r.n),
+        input: num(r.input),
+        output: num(r.output),
+        reasoning: num(r.reasoning),
+        cacheRead: num(r.cache_read),
+        cacheWrite: num(r.cache_write),
+        cost: num(r.cost),
+      });
+    }
+
+    const toolWhere = spCols.has('type')
+      ? `type = 'tool'`
+      : `CASE WHEN json_valid(data) THEN json_extract(data,'$.type') END = 'tool'`;
+    // Only extract tool identifiers and names (capped); state/input/output/text are never selected.
+    const toolSql = `SELECT message_id AS mid,
+        ${spCols.has('session_id') ? 'session_id' : 'NULL'} AS sid,
+        ${spCols.has('ordinal') ? 'ordinal' : 'rowid'} AS ord,
+        ${spCols.has('call_id') ? 'call_id' : 'NULL'} AS call_id,
+        CASE WHEN json_valid(data) AND json_type(data,'$.id') = 'text' THEN substr(json_extract(data,'$.id'),1,200) END AS data_id,
+        CASE WHEN json_valid(data) THEN
+          CASE
+            WHEN json_type(data,'$.name') = 'text' THEN substr(json_extract(data,'$.name'),1,200)
+            WHEN json_type(data,'$.tool') = 'text' THEN substr(json_extract(data,'$.tool'),1,200)
+          END
+        END AS tool_name
+      FROM session_part WHERE ${toolWhere}`;
+    const pending: Array<{ key: string; mid: string; name: unknown }> = [];
+    for (const r of db.prepare(toolSql).all() as Array<Record<string, unknown>>) {
+      const key = str(r.call_id) ?? str(r.data_id) ?? `${String(r.mid)}:${String(r.ord)}`;
+      if (str(r.sid)) addToolPart(raw, key, String(r.sid), r.tool_name);
+      else pending.push({ key, mid: String(r.mid), name: r.tool_name });
+    }
+    if (pending.length) {
+      const look = db.prepare('SELECT session_id FROM session_message WHERE id = ?');
+      for (const p of pending) {
+        const row = look.get(p.mid) as { session_id?: string } | undefined;
+        if (row?.session_id) addToolPart(raw, p.key, row.session_id, p.name);
+      }
+    }
+  }
+
+  // Pre-session_part v2.0.x stored tool parts inline in session_message.data.content.
+  try {
+    const inlineSql = `SELECT m.id AS mid, m.session_id AS sid, je.key AS ord,
+        CASE WHEN json_type(je.value,'$.id') = 'text' THEN substr(json_extract(je.value,'$.id'),1,200) END AS call_id,
+        CASE WHEN json_type(je.value,'$.name') = 'text' THEN substr(json_extract(je.value,'$.name'),1,200)
+             WHEN json_type(je.value,'$.tool') = 'text' THEN substr(json_extract(je.value,'$.tool'),1,200) END AS tool_name
+      FROM session_message m,
+        json_each(CASE WHEN json_valid(m.data) AND json_type(m.data,'$.content') = 'array' THEN json_extract(m.data,'$.content') ELSE '[]' END) je
+      WHERE ${smCols.has('type') ? "m.type = 'assistant' AND " : ''}json_type(je.value) = 'object' AND json_extract(je.value,'$.type') = 'tool'`;
+    for (const r of db.prepare(inlineSql).all() as Array<Record<string, unknown>>) {
+      const key = str(r.call_id) ?? `${String(r.mid)}:${String(r.ord)}`;
+      if (str(r.sid)) addToolPart(raw, key, String(r.sid), r.tool_name);
+    }
+  } catch {
+    /* ignore if SQLite build lacks json_each */
+  }
+
+  try {
+    const bad = db.prepare('SELECT COUNT(*) AS n FROM session_message WHERE NOT json_valid(data)').get() as { n?: number } | undefined;
+    if (bad?.n) warn(`opencode: ${path}: skipped ${bad.n} session_message row(s) with malformed JSON`);
+  } catch {
+    /* ignore */
+  }
+
+  const msgSql = `SELECT id, session_id, time_created,
+      ${smCols.has('type') ? "COALESCE(type, json_extract(data,'$.role'))" : "json_extract(data,'$.role')"} AS role,
+      json_extract(data,'$.time.created') AS t_created,
+      json_extract(data,'$.time.completed') AS t_completed,
+      COALESCE(json_extract(data,'$.modelID'), json_extract(data,'$.model.id')) AS model_id,
+      COALESCE(json_extract(data,'$.speed'), json_extract(data,'$.model.speed')) AS speed,
+      json_extract(data,'$.service_tier') AS service_tier,
+      COALESCE(json_extract(data,'$.providerID'), json_extract(data,'$.model.providerID')) AS provider_id,
+      COALESCE(json_extract(data,'$.path.cwd'), json_extract(data,'$.path.root')) AS cwd,
+      json_extract(data,'$.tokens.input') AS input,
+      json_extract(data,'$.tokens.output') AS output,
+      json_extract(data,'$.tokens.reasoning') AS reasoning,
+      json_extract(data,'$.tokens.cache.read') AS cache_read,
+      json_extract(data,'$.tokens.cache.write') AS cache_write,
+      json_extract(data,'$.cost') AS cost,
+      json_type(data,'$.error') AS err
+    FROM session_message WHERE json_valid(data)${smCols.has('type') ? " AND type IN ('user','assistant')" : ''}`;
+  for (const r of db.prepare(msgSql).all() as Array<Record<string, unknown>>) {
+    const id = String(r.id);
+    addMessage(raw, {
+      id,
+      sessionId: String(r.session_id),
+      role: String(r.role ?? ''),
+      created: num(r.t_created) || num(r.time_created),
+      completed: num(r.t_completed) || undefined,
+      modelID: str(r.model_id),
+      speed: providerSpeed(str(r.model_id) ?? '', str(r.speed), str(r.service_tier)),
+      providerID: str(r.provider_id),
+      cwd: str(r.cwd),
+      input: num(r.input),
+      output: num(r.output),
+      reasoning: num(r.reasoning),
+      cacheRead: num(r.cache_read),
+      cacheWrite: num(r.cache_write),
+      cost: num(r.cost),
+      hasError: r.err != null,
+      steps: steps.get(id),
+    });
+  }
+}
+
+function readSqlite(db: Db, raw: RawData, warn: (m: string) => void, path: string): boolean {
+  const sCols = tableColumns(db, 'session');
+  const mCols = tableColumns(db, 'message');
+  const pCols = tableColumns(db, 'part');
+  const s2Cols = tableColumns(db, 'session_v2');
+  const smCols = tableColumns(db, 'session_message');
+  const spCols = tableColumns(db, 'session_part');
+  const projCols = tableColumns(db, 'project');
+
+  const hasV1 = mCols.has('data') && mCols.has('session_id');
+  const hasV2 = smCols.has('data') && smCols.has('session_id');
+  if (!hasV1 && !hasV2) {
+    warn(`opencode: ${path} has no message table; skipped`);
+    return false;
+  }
+
+  readSessionTable(db, 'session', sCols, projCols, raw);
+  readSessionTable(db, 'session_v2', s2Cols, projCols, raw);
+
+  if (hasV1) readSqliteV1(db, raw, warn, path, pCols);
+  if (hasV2) readSqliteV2(db, raw, warn, path, smCols, spCols);
+  return true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -646,8 +797,7 @@ async function load(opts: LoadOptions): Promise<ParseResult> {
           const h = openDb(sqlite, f, warn);
           if (!h) continue;
           try {
-            readSqlite(h.db, raw, warn, f);
-            used = true;
+            if (readSqlite(h.db, raw, warn, f)) used = true;
           } catch (err) {
             warn(`opencode: failed reading ${f}: ${(err as Error).message}`);
           } finally {

@@ -11,6 +11,7 @@ import { SyncSettings } from "./SyncSettings";
 
 vi.mock("@/client/router", () => ({ router: { refresh: vi.fn(async () => {}) } }));
 vi.mock("@/server/data", () => ({ clearUsageCache: vi.fn() }));
+vi.mock("@/server/autostart", () => ({ wakeAutostart: vi.fn() }));
 
 // The browser's calls, answered by the server's own actions.
 beforeEach(() => {

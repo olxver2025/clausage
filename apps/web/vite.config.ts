@@ -3,12 +3,24 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
-/** The dashboard's API inside `npm run dev`, reloaded with its source. */
+/** The dashboard's API and auto-start inside `npm run dev`, reloaded with their source. */
 function api(): Plugin {
   return {
     name: "clausage-api",
     apply: "serve",
     configureServer(server) {
+      let stop: (() => void) | undefined;
+      server.httpServer?.once("listening", () => {
+        server.ssrLoadModule("/server/autostart.ts").then(
+          (m) => {
+            const { startAutostart, stopAutostart } = m as typeof import("./server/autostart");
+            stop = stopAutostart;
+            startAutostart();
+          },
+          (err: Error) => server.config.logger.error(err.message),
+        );
+      });
+      server.httpServer?.once("close", () => stop?.());
       server.middlewares.use((req, res, next) => {
         if (!req.url?.startsWith("/api/")) return next();
         server

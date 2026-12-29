@@ -36,6 +36,38 @@ test('parses the usage response into 5-hour, weekly and extra windows', () => {
   assert.equal(parseClaudeUsage({ unrelated: true }, NOW), null);
 });
 
+test('parses the Fable weekly limit from the limits list, with its share of the weekly limit', () => {
+  const reset = '2026-11-20T08:00:00.268574+00:00';
+  const s = parseClaudeUsage({
+    five_hour: { utilization: 10, resets_at: '2026-11-15T16:00:00Z' },
+    seven_day: { utilization: 42, resets_at: reset },
+    seven_day_opus: null,
+    limits: [
+      { kind: 'session', group: 'session', percent: 10, resets_at: '2026-11-15T16:00:00Z', scope: null },
+      { kind: 'weekly_all', group: 'weekly', percent: 42, resets_at: reset, scope: null },
+      { kind: 'weekly_scoped', group: 'weekly', percent: 40, resets_at: reset, scope: { model: { id: null, display_name: 'Fable' }, surface: null } },
+      { kind: 'weekly_scoped', group: 'weekly', percent: 'x', scope: { model: { display_name: 'Broken' } } },
+    ],
+    weekly_scoped_shares: [{ limit_index: 2, used_percent_of_weekly: 20, allowance_percent_of_weekly: 50 }],
+  }, NOW)!;
+  assert.deepEqual(s.extra, [{
+    key: 'seven_day_fable', label: 'Weekly · Fable',
+    window: { usedPercent: 40, windowMinutes: 10080, resetsAt: Date.parse(reset) },
+    shareOfWeekly: { usedPercent: 20, allowancePercent: 50 },
+  }]);
+  const ev = (model: string): UsageEvent => ({
+    tool: 'claude-code', id: `f:${model}`, timestamp: NOW - 60_000, sessionId: 's', rootSessionId: 's', isSubagent: false, project: '',
+    model, inputTokens: 100, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUSD: 1,
+  } as UsageEvent);
+  const [st] = limitStatus({ events: [ev('claude-fable-5-2'), ev('claude-opus-5-5')], limits: [s], now: NOW, tools: ['claude-code'] });
+  assert.equal(st!.extra[0]!.label, 'Weekly · Fable');
+  assert.equal(st!.extra[0]!.usedPercent, 40);
+  assert.equal(st!.extra[0]!.tokens, 100);
+  assert.deepEqual(st!.extra[0]!.shareOfWeekly, { usedPercent: 20, allowancePercent: 50 });
+  // an older response without the list still parses
+  assert.equal(parseClaudeUsage({ seven_day: { utilization: 1 } , limits: 'nope' }, NOW)!.extra, undefined);
+});
+
 test('fetch sends the login only to Anthropic and reports failures in plain words', async () => {
   const seen: { url?: string; auth?: string } = {};
   const ok = await fetchClaudeUsage({ now: NOW, readCredentials: creds, fetch: fakeFetch(200, body, seen) });

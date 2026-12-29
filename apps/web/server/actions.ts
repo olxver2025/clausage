@@ -1,6 +1,7 @@
 /** Changes the dashboard can make: settings in config.json, the sync key and snapshots. */
-import { installSyncKey, importSyncKeyText, saveClaudeUsageConfig, saveLimitConfig, saveSyncConfig, type ToolId, type ToolLimitConfig } from "@clausage/core";
+import { installSyncKey, importSyncKeyText, isAutostartTool, saveAutostartConfig, saveClaudeUsageConfig, saveLimitConfig, saveSyncConfig, type ToolId, type ToolLimitConfig } from "@clausage/core";
 import type { ActionResult } from "@/lib/actions";
+import { wakeAutostart } from "./autostart";
 import { clearUsageCache, publishSnapshot } from "./data";
 
 const failed = (err: unknown): ActionResult => ({ ok: false, error: (err as Error).message });
@@ -90,7 +91,19 @@ async function setClaudeUsage(enabled: boolean): Promise<ActionResult> {
   return { ok: true, message: enabled ? "On. Blocks & limits now shows Claude’s real limits." : "Off." };
 }
 
-const ACTIONS = { setUpSyncKey, saveMachineName, saveSyncFolder, savePublish, syncNow, saveToolLimits, setClaudeUsage };
+/** Turn auto-start of the next 5-hour window on or off for one tool. */
+async function setAutostart(tool: ToolId, enabled: boolean): Promise<ActionResult> {
+  try {
+    if (!isAutostartTool(tool)) return { ok: false, error: "Auto-start isn’t available for this tool." };
+    saveAutostartConfig({ tools: { [tool]: Boolean(enabled) } });
+  } catch (err) {
+    return failed(err);
+  }
+  wakeAutostart();
+  return { ok: true };
+}
+
+const ACTIONS = { setUpSyncKey, saveMachineName, saveSyncFolder, savePublish, syncNow, saveToolLimits, setClaudeUsage, setAutostart };
 
 /** What the browser may call, with its arguments; lib/actions.ts is the browser's side. */
 export type Actions = { [K in keyof typeof ACTIONS]: (...args: Parameters<(typeof ACTIONS)[K]>) => Promise<ActionResult> };

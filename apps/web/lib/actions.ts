@@ -33,3 +33,4 @@ export const savePublish = (publish: boolean) => call("savePublish", publish);
 export const syncNow = () => call("syncNow");
 export const saveToolLimits = (...args: Parameters<Actions["saveToolLimits"]>) => call("saveToolLimits", ...args);
 export const setClaudeUsage = (enabled: boolean) => call("setClaudeUsage", enabled);
+export const setAutostart = (...args: Parameters<Actions["setAutostart"]>) => call("setAutostart", ...args);

@@ -46,7 +46,19 @@ All timestamps are **epoch milliseconds**.
 | `project_directory` | (`project_id`, `directory`, `type`, `strategy`, `time_created`) | 1 |
 | `event` / `event_sequence` | event-sourcing log: `type` in `message.part.updated.1` (3502), `message.updated.1` (770), `session.updated.1` (227), `session.created.1` (8); `data` = `{sessionID, info}` | 4507 |
 
-Other tables (`todo`, `session_message`, `session_input`, `session_share`, `workspace`, `permission`, `migration`) are empty or not relevant.
+Other tables (`todo`, `session_share`, `workspace`, `permission`, `migration`) are empty or not relevant.
+
+### OpenCode v2 schema (`2.0.x` – `2.4.x`+)
+
+OpenCode v2 replaced `session`, `message`, and `part` with `session_v2`, `session_message`, and `session_part` (added in migration `20261029002625_session_part`):
+
+| table | key differences from v1 |
+|---|---|
+| `session_v2` | Same core columns (`id`, `project_id`, `parent_id`, `title`, `directory`, `version`, `time_created`, `time_updated`, `cost`, `tokens_*`) plus `fork_session_id`, `time_idle`, `time_busy`, `idle_outcome`. |
+| `session_message` | Has a `type` column (`'assistant'`, `'user'`, `'idle'`, `'synthetic'`) instead of `data.role`. Model info lives under `data.model` (`{id, providerID, variant}`) rather than top-level `modelID` / `providerID`. Pre-`session_part` v2 (`2.0.x`) stored tool calls inline in `data.content[]`; `2.4.x` leaves `data.content` empty and writes to `session_part`. |
+| `session_part` | Primary key `(message_id, ordinal)` with `session_id`, `type`, `call_id`, `data` (no `id` column). Tool parts use `data.name` (and `data.id`) rather than `data.tool`. |
+
+Token semantics remain identical: `tokens.output` excludes `tokens.reasoning`, `tokens.input` excludes cached tokens, and `cost` is USD (or `0` when unpriced). Only `'user'` and `'assistant'` `session_message` rows are counted (`'idle'` and `'synthetic'` carry no usage).
 
 ## 3. Message `data` JSON
 

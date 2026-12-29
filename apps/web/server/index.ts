@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { handleApi, hostAllowed } from "./app";
+import { startAutostart, stopAutostart } from "./autostart";
 import { closeData } from "./data";
 import { pageResult } from "./pages";
 
@@ -95,8 +96,10 @@ export async function startServer({ port, host }: ServerOptions): Promise<{ clos
       throw err;
     }
   }
+  startAutostart();
   return {
     async close() {
+      stopAutostart();
       await Promise.all(
         servers.map(
           (s) =>

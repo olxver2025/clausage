@@ -26,6 +26,7 @@ export const COMMANDS = [
   'statusline',
   'export',
   'mcp',
+  'autostart',
   'help',
 ] as const;
 export type Command = (typeof COMMANDS)[number];
@@ -45,6 +46,7 @@ const COMMAND_ALIASES: Record<string, Command> = {
   'status-line': 'statusline',
   events: 'export',
   'mcp-server': 'mcp',
+  'auto-start': 'autostart',
 };
 
 const TOOL_ALIASES: Record<string, ToolId> = {
@@ -68,6 +70,8 @@ const TOOL_ALIASES: Record<string, ToolId> = {
   'github-copilot': 'copilot',
   ghcp: 'copilot',
   aider: 'aider',
+  antigravity: 'antigravity',
+  agy: 'antigravity',
   'claude-code': 'claude-code',
   claudecode: 'claude-code',
   cc: 'claude-code',
@@ -85,7 +89,7 @@ export class UsageError extends Error {}
 
 export function parseTool(s: string): ToolId {
   const t = TOOL_ALIASES[s.trim().toLowerCase()];
-  if (!t) throw new UsageError(`Unknown tool "${s}". Use one of: claude, codex, grok, opencode, hermes, openclaw, pi, gemini, amp, qwen, copilot, aider`);
+  if (!t) throw new UsageError(`Unknown tool "${s}". Use one of: claude, codex, grok, opencode, hermes, openclaw, pi, gemini, amp, qwen, copilot, aider, antigravity`);
   return t;
 }
 
