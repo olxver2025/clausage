@@ -26,6 +26,7 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
+import { readIndexedFile } from '../file-index.js';
 import type { LoadOptions, ParseResult, SessionInfo, ToolParser, UsageEvent } from '../types.js';
 import {
   computeActiveMs,
@@ -249,7 +250,7 @@ async function load(opts: LoadOptions): Promise<ParseResult> {
         }
         let rec: LiteSession | null;
         try {
-          rec = await readRecording(file);
+          rec = await readIndexedFile('gemini/1', file, () => readRecording(file));
         } catch (err) {
           warn(`gemini: cannot read ${file}: ${(err as Error).message}`);
           continue;

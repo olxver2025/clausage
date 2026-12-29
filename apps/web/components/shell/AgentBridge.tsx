@@ -1,7 +1,5 @@
-"use client";
-
 import { createAgent, registerTools } from "@ui-sdk/react/agent";
-import { useSearchParams } from "next/navigation";
+import { useSearchParams } from "@/client/router";
 import { useEffect, useRef } from "react";
 import { COST_MODES, GROUPS, RANGE_PRESETS, type FilterPatch } from "@/lib/filters";
 import { TOOL_IDS, parseToolId } from "@/lib/tools";

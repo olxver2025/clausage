@@ -109,10 +109,32 @@ export function zonedParts(
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
+function computeDateKey(ts: number, zone: string): string {
+  const p = zonedParts(ts, zone);
+  return `${p.year}-${pad2(p.month)}-${pad2(p.day)}`;
+}
+
+// Reports bucket every event by day, and formatting through Intl costs microseconds each. Days start on
+// a quarter hour in every zone, so the date is remembered per quarter hour (null: the date changes
+// within it, as in a few historical clock changes; those are always computed).
+const SLOT_MS = 15 * 60_000;
+const MAX_SLOTS = 100_000;
+const slotDates = new Map<string, Map<number, string | null>>();
+
 /** 'YYYY-MM-DD' of `ts` in timezone `tz` (default local). */
 export function dateKey(ts: number, tz?: string): string {
-  const p = zonedParts(ts, tz);
-  return `${p.year}-${pad2(p.month)}-${pad2(p.day)}`;
+  const zone = resolveTimezone(tz);
+  const slot = Math.floor(ts / SLOT_MS);
+  let slots = slotDates.get(zone);
+  if (!slots) slotDates.set(zone, (slots = new Map()));
+  let date = slots.get(slot);
+  if (date === undefined) {
+    const first = computeDateKey(slot * SLOT_MS, zone);
+    date = first === computeDateKey((slot + 1) * SLOT_MS - 1, zone) ? first : null;
+    if (slots.size >= MAX_SLOTS) slots.clear();
+    slots.set(slot, date);
+  }
+  return date ?? computeDateKey(ts, zone);
 }
 
 /** 'YYYY-MM' of `ts` in timezone `tz`. */

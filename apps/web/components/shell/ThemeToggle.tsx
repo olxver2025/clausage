@@ -1,5 +1,3 @@
-"use client";
-
 import type { ColorSchemeValue } from "@ui-sdk/core";
 import { usePreference } from "@ui-sdk/react/preferences";
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control";

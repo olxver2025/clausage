@@ -2,14 +2,14 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createAgent } from "@ui-sdk/react/agent";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { nav, nextNavigationMock } from "@/test/next-navigation";
+import { nav, routerMock } from "@/test/router";
 
-vi.mock("next/navigation", () => nextNavigationMock);
-vi.mock("@/app/actions", () => ({ refreshUsage: vi.fn(async () => {}) }));
+vi.mock("@/client/router", () => routerMock);
+vi.mock("@/lib/actions", () => ({ refreshUsage: vi.fn(async () => {}) }));
 
 const { FilterBar } = await import("./FilterBar");
 const { NavigationProvider } = await import("./navigation");
-const { refreshUsage } = await import("@/app/actions");
+const { refreshUsage } = await import("@/lib/actions");
 
 const agent = createAgent();
 

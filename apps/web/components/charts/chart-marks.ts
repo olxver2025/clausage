@@ -1,5 +1,3 @@
-"use client";
-
 import { createRovingFocus, definePrimitive } from "@ui-sdk/core";
 import { createParts } from "@ui-sdk/react/primitive";
 

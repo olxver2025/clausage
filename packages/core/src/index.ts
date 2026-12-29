@@ -3,13 +3,8 @@ export { usageSpeed } from './speed.js';
 export * from './aggregate.js';
 export * from './pricing.js';
 export * from './loader.js';
-export {
-  createUsageWorker,
-  type UsageWorker,
-  type UsageWorkerLoadOptions,
-  type WorkerLoadOptions,
-  type SyncStatus,
-} from './usage-worker.js';
+export * from './usage-store.js';
+export { closeIndex, indexFile } from './file-index.js';
 export * from './sync.js';
 export * from './export.js';
 export * from './insights.js';

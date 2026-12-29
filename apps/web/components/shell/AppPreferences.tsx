@@ -1,5 +1,3 @@
-"use client";
-
 import { Preferences } from "@ui-sdk/react/preferences";
 import { colorScheme } from "@/lib/theme";
 

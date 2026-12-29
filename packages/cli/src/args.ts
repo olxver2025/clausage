@@ -135,6 +135,8 @@ export interface CliOptions {
   tokenLimit?: number | 'max';
   id?: string;
   port: number;
+  /** web command: address to listen on (default: this computer only) */
+  host?: string;
   /** ignore other computers' synced usage */
   local: boolean;
   /** sync command: folder to set ('' or 'off' turns sync off) */
@@ -185,6 +187,7 @@ export function parseCli(argv: string[]): CliOptions {
       'token-limit': { type: 'string' },
       id: { type: 'string' },
       port: { type: 'string', short: 'P' },
+      host: { type: 'string' },
       format: { type: 'string', short: 'f' },
       cache: { type: 'string' },
     },
@@ -304,6 +307,7 @@ export function parseCli(argv: string[]): CliOptions {
     tokenLimit,
     id: values.id,
     port,
+    host: values.host || undefined,
     local: Boolean(values.local),
     folder: values.folder,
     name: values.name,

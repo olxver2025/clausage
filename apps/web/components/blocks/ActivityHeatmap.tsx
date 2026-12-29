@@ -1,5 +1,3 @@
-"use client";
-
 import { useId, useState } from "react";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import { formatCompact, formatNumber } from "@/lib/format";

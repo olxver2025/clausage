@@ -1,6 +1,4 @@
-"use client";
-
-import Link from "next/link";
+import { Link } from "@/client/router";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/react/popover";
 import { Panel } from "@/components/Panel";
 import { Ticker } from "@/components/charts/Ticker";
@@ -9,7 +7,7 @@ import { formatCost } from "@/lib/format";
 import { useSubscriptions } from "@/lib/subscription-store";
 import { resolveSubscription, subscriptionValue, type DetectedSubscriptions } from "@/lib/subscriptions";
 import { TOOL_LABELS } from "@/lib/tools";
-import type { ValueUsage } from "@/lib/subscription-usage";
+import type { ValueUsage } from "@/server/subscription-usage";
 
 const multiple = (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: 1 });
 

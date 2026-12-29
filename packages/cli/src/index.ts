@@ -106,12 +106,14 @@ Usage: clausage pricing <model> [<model>...] [--tool <tool>] [--offline] [--json
 Shows the LiteLLM key the model resolves to and its prices per 1M tokens.
 `,
   web: `
-Usage: clausage web [--port <n>]
+Usage: clausage web [--port <n>] [--host <address>]
 
-Starts the Next.js dashboard from apps/web in development mode when the CLI runs from a
-clone of the repository, and prints its URL. Ctrl+C stops it.
+Starts the dashboard from apps/web when the CLI runs from a clone of the repository, and prints
+its URL. It is built on first use and after an update. Ctrl+C stops it.
 
   -P, --port <n>          Port to listen on (default 3456)
+  --host <address>        Also accept other computers, e.g. 0.0.0.0. By default only this computer
+                          can open the dashboard; it has no password
 `,
   sync: `
 Usage: clausage sync [--folder <dir|off>] [--name <name>] [--json]

@@ -1,6 +1,4 @@
-"use client";
-
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { router, usePathname, useSearchParams } from "@/client/router";
 import { createContext, use, useCallback, useRef, useState, useTransition, type ReactNode, type RefObject, type TransitionStartFunction } from "react";
 import { applyFilterPatch, parseFilters, type FilterPatch, type Filters } from "@/lib/filters";
 
@@ -38,7 +36,6 @@ export function PendingRegion({ children, className = "" }: { children: ReactNod
 export function useFilters(): { filters: Filters; setFilters: (patch: FilterPatch) => void; pending: boolean } {
   const params = useSearchParams();
   const pathname = usePathname();
-  const router = useRouter();
   const { transition, queryRef } = useNavigationContext();
   const [pending, startTransition] = transition;
   const filters = parseFilters(new URLSearchParams(params.toString()));
@@ -51,7 +48,7 @@ export function useFilters(): { filters: Filters; setFilters: (patch: FilterPatc
       queryRef.current = { base, next };
       startTransition(() => router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false }));
     },
-    [params, pathname, router, startTransition, queryRef],
+    [params, pathname, startTransition, queryRef],
   );
   return { filters, setFilters, pending };
 }

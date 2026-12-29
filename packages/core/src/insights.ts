@@ -296,8 +296,10 @@ export function forecastMonth(
 
   const first = addDays(today, -basisDays);
   const last = addDays(today, -1);
+  const from = startOfDay(first, tz);
+  const to = startOfDay(today, tz);
   const series = dailySeries(
-    events.filter((e) => e.timestamp >= startOfDay(first, tz) && e.timestamp < startOfDay(today, tz)),
+    events.filter((e) => e.timestamp >= from && e.timestamp < to),
     historical.filter((h) => h.date >= first && h.date <= last),
     { timezone: tz, first, last },
   );

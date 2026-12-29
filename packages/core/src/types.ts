@@ -223,6 +223,11 @@ export interface ToolParser {
   /** default data roots, after env var overrides */
   defaultPaths(): string[];
   load(opts: LoadOptions): Promise<ParseResult>;
+  /**
+   * Cheap check for long-running hosts: a string that changes whenever load() would return something
+   * different. Parsers without one are simply loaded again.
+   */
+  fingerprint?(opts: LoadOptions): Promise<string>;
 }
 
 export interface ModelPricing {

@@ -1,12 +1,10 @@
-"use client";
-
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
 import { GROUPS, type Group } from "@/lib/filters";
 import { useFilters, useUrlState } from "./navigation";
 
 const LABELS: Record<Group, string> = { daily: "Day", weekly: "Week", monthly: "Month" };
 
-/** Day / Week / Month switch bound to the `group` URL param. Render it inside a Suspense boundary. */
+/** Day / Week / Month switch bound to the `group` URL param. */
 export function GroupControl({ label = "Group by" }: { label?: string }) {
   const { filters, setFilters } = useFilters();
   const [value, setValue] = useUrlState<Group>(filters.group);

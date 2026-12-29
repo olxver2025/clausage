@@ -1,7 +1,4 @@
-"use client";
-
-import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { Link, usePathname } from "@/client/router";
 import { useEffect, useRef } from "react";
 import { useFilterQuery } from "./navigation";
 
@@ -35,14 +32,6 @@ export function NavLinks() {
     else if (r.left < n.left) nav.scrollLeft -= n.left - r.left + 16;
   }, [pathname]);
 
-  return <NavList pathname={pathname} query={query} listRef={listRef} />;
-}
-
-export function NavLinksFallback() {
-  return <NavList pathname="" query="" />;
-}
-
-function NavList({ pathname, query, listRef }: { pathname: string; query: string; listRef?: React.Ref<HTMLUListElement> }) {
   return (
     <ul ref={listRef} className="nav-list">
       {NAV_ITEMS.map((item) => {

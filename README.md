@@ -158,6 +158,12 @@ Global options (`--offline`, `-t`, `--local`, `-z`, `-m`) set the defaults; pars
 
 The databases are opened read-only. If an OpenCode database is locked, a temporary copy is opened instead and deleted afterwards. Files that clausage never opens include prompt history files, `auth.json`, `config.toml`, credential tables and search indexes.
 
+### The index
+
+Log folders grow to gigabytes, so clausage reads each file once and remembers what it found in `index.sqlite`, in `$XDG_CACHE_HOME/clausage` or `~/.cache/clausage`. Later runs only read files that changed, and for the append-only logs only the lines added since. It holds what the reports are made of: token counts, models, timestamps, project paths, tool names and the session titles the tools recorded. It never holds messages, tool arguments or credentials, and only your user account can read it.
+
+It is safe to delete; the next run builds it again. Set `CLAUSAGE_NO_INDEX=1` to run without it.
+
 ## How tokens are normalised
 
 Every tool reports usage differently. clausage maps them all onto one shape:
@@ -299,16 +305,15 @@ A warning is printed whenever a fallback is used. `clausage pricing <model>` sho
 
 ## Web dashboard
 
-`apps/web` is a local Next.js dashboard over the same data as the CLI. It runs on your machine only and reads the same log folders.
+`apps/web` is a local dashboard over the same data as the CLI. It reads the same log folders, runs on your machine only, and can only be opened from it: the server listens on `127.0.0.1` and `::1`. (`--host <address>` opens it to your network. It has no password, so only do that on a network you trust.)
 
 ```sh
 npm install
 npm run build              # @clausage/core must be built first
 clausage web               # or: node packages/cli/dist/index.js web --port 4000
-# same as: npm run dev -w web   (http://localhost:3456)
 ```
 
-For a faster production server: `npm run build -w web && npm run start -w web`.
+The first start builds the dashboard, which takes a few seconds; after that only an update does. `npm run dev -w web` runs it with hot reload for development.
 
 Pages:
 - **Overview** (`/`): today's totals, KPIs with the change against the previous period (the cache-hit tile also shows what caching saved), usage over time stacked by tool, the month-end forecast, unusual days and sessions, a card for each tool, token composition, and the top models and projects.
@@ -327,7 +332,7 @@ Filters live in the URL, so every view can be shared and refreshed:
 - `range=7d|30d|90d|all|custom` (default `30d`), with `since` and `until` as `YYYY-MM-DD`
 - `tz` (an IANA zone, `UTC` or `local`), `mode=auto|calculate|display`, `group=daily|weekly|monthly`, `project=<substring>`, `machines=<name,…>`, `subagents=0`
 
-Parsed data is cached in memory for 30 seconds. The **Refresh** button, or `?fresh=1`, reloads it.
+Loaded data is reused for 30 seconds. The **Refresh** button, or `?fresh=1`, checks the logs right away.
 
 JSON API for scripts and agents: `GET /api/usage?kind=daily|weekly|monthly|session|blocks|models|projects|tools` returns the report, and takes the same filter params plus `order`, `breakdown=0` and `sessionLength`. `kind=sources` lists the data folders found and `kind=limits` returns each tool's usage-limit status (5-hour and weekly windows, pace, hits) plus the raw Codex rate-limit snapshot. `kind=events` returns every usage event, `kind=cache&group=model|tool|day|session|total` the cache efficiency, and `kind=insights` the forecast and unusual days and sessions. Reports and events also take `format=csv|tsv|jsonl` (`breakdown=1` for one CSV line per model).
 

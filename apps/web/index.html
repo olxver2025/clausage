@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Local usage, cost and limits for agentic coding tools." />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f5f3" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0d0d0d" />
+    <title>clausage</title>
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <script>
+      // The saved theme, before anything is painted. lib/theme.ts manages it from there.
+      try {
+        const scheme = localStorage.getItem("clausage-color-scheme")?.replaceAll('"', "");
+        document.documentElement.dataset.colorScheme = scheme === "light" || scheme === "dark" ? scheme : "system";
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <!--page-data-->
+    <script type="module" src="/client/main.tsx"></script>
+  </body>
+</html>

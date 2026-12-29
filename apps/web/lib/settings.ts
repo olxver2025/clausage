@@ -1,5 +1,3 @@
-"use client";
-
 import { useSyncExternalStore } from "react";
 
 /** Live-update intervals in seconds; 0 turns live updates off. */

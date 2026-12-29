@@ -1,5 +1,5 @@
 import type { ToolId } from "@clausage/core";
-import Link from "next/link";
+import { Link } from "@/client/router";
 import type { CSSProperties, ReactNode } from "react";
 import { Sparkline } from "@/components/charts/Sparkline";
 import { Ticker } from "@/components/charts/Ticker";

@@ -1,5 +1,3 @@
-"use client";
-
 import { Input } from "@ui-sdk/react/input";
 import { Select, SelectContent, SelectItem, SelectItemIndicator, SelectTrigger, SelectValue } from "@ui-sdk/react/select";
 import { setSubscription, useSubscriptions } from "@/lib/subscription-store";

@@ -1,9 +1,9 @@
 import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { nav, nextNavigationMock } from "@/test/next-navigation";
+import { nav, routerMock } from "@/test/router";
 
-vi.mock("next/navigation", () => nextNavigationMock);
-vi.mock("@/app/actions", () => ({ refreshUsage: vi.fn(async () => {}) }));
+vi.mock("@/client/router", () => routerMock);
+vi.mock("@/lib/actions", () => ({ refreshUsage: vi.fn(async () => {}) }));
 
 const { AgentBridge, filterPatchFromInput, getAgent } = await import("./AgentBridge");
 const { FilterBar } = await import("./FilterBar");

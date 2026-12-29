@@ -1,17 +1,26 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createAgent } from "@ui-sdk/react/agent";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { installedSyncKeyPath } from "@clausage/core";
+import { runAction } from "@/server/actions";
 import { SyncSettings } from "./SyncSettings";
 
-vi.mock("next/cache", () => ({ refresh: vi.fn() }));
-vi.mock("@/lib/data", () => ({ clearUsageCache: vi.fn() }));
+vi.mock("@/client/router", () => ({ router: { refresh: vi.fn(async () => {}) } }));
+vi.mock("@/server/data", () => ({ clearUsageCache: vi.fn() }));
 
-afterEach(() => vi.unstubAllEnvs());
+// The browser's calls, answered by the server's own actions.
+beforeEach(() => {
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => Response.json(await runAction(url.replace("/api/action/", ""), JSON.parse(String(init.body)))));
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 test("create on one dashboard and import the same key on another", async () => {
   const root = mkdtempSync(join(tmpdir(), "clausage-web-key-"));
@@ -40,6 +49,7 @@ test("create on one dashboard and import the same key on another", async () => {
     fireEvent.change(picker, { target: { files: [new File(["invalid"], "bad.key")] } });
     await screen.findByText(/Invalid sync.key/);
     expect(installedSyncKeyPath()).toBeNull();
+    await waitFor(() => expect(picker.disabled).toBe(false)); // the picker is off until the first import has settled
     fireEvent.change(picker, { target: { files: [new File([key], "sync.key")] } });
     await screen.findByText("Sync key imported.");
     expect(readFileSync(installedSyncKeyPath()!, "utf8")).toBe(key);

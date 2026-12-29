@@ -1,5 +1,3 @@
-"use client";
-
 import type { ToolId } from "@clausage/core";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@ui-sdk/react/dialog";
 import { ToolName } from "@/components/charts/Legend";

@@ -34,6 +34,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import zlib from 'node:zlib';
 import type { LoadOptions, ParseResult, SessionInfo, ToolId, ToolParser, UsageEvent } from '../types.js';
+import { readJsonlIndexed } from '../file-index.js';
 import { providerSpeed } from '../speed.js';
 import { getSqlite, openReadOnly, tableColumns, type SqliteDb } from './sqlite-util.js';
 import {
@@ -42,7 +43,6 @@ import {
   envPaths,
   homeDir,
   normalizePath,
-  readJsonlFile,
   toEpochMs,
   toolCallName,
   toolCallsRecord,
@@ -325,19 +325,13 @@ function statOrNull(p: string) {
 }
 
 async function readTranscriptFile(file: string, fallbackId: string, warn: (m: string) => void): Promise<Transcript | null> {
-  let values: unknown[];
+  let records: Lite[];
   try {
-    values = await readJsonlFile(file);
+    records = await readJsonlIndexed('pi/1', file, (v) => toLite(v) ?? undefined);
   } catch (err) {
     warn(`cannot read ${file}: ${(err as Error).message}`);
     return null;
   }
-  const records: Lite[] = [];
-  for (const v of values) {
-    const l = toLite(v);
-    if (l) records.push(l);
-  }
-  values.length = 0;
   if (!records.length) return null;
   const header = records.find((r) => r.kind === 'header');
   return { sessionId: fallbackId, records, order: header?.ts || records[0]!.ts || 0 };

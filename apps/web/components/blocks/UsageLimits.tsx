@@ -1,5 +1,5 @@
 import type { CapacityEstimate, ToolLimitStatus, WindowStatus } from "@clausage/core";
-import Link from "next/link";
+import { Link } from "@/client/router";
 import type { CSSProperties } from "react";
 import { ToolIcon } from "@/components/icons/BrandIcon";
 import { formatCompact, formatCost, formatDateTime, formatDuration, formatRelative, formatTime } from "@/lib/format";

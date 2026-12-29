@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { formatValue, type ValueFormat } from "@/lib/format";
 import { useSettings } from "@/lib/settings";
