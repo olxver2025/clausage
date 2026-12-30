@@ -1,19 +1,18 @@
-import Link from "next/link";
+import { Link } from "@/client/router";
 import type { MonthForecast, Spike } from "@clausage/core";
 import { Panel } from "@/components/Panel";
-import { displayTitle, sessionHref, shortId } from "@/components/sessions/links";
-import { getInsights } from "@/lib/data";
+import { sessionHref, shortId } from "@/components/sessions/links";
 import { filtersToQuery, type Filters } from "@/lib/filters";
 import { formatBucketKey, formatCost, formatPercent } from "@/lib/format";
 import { TOOL_LABELS } from "@/lib/tools";
+import type { Insights as InsightsData } from "@/server/data";
 
-/** Forecast and unusual-activity panels; loads its own data so the rest of the page never waits on it. */
-export async function Insights({ filters, now }: { filters: Filters; now: number }) {
-  const { forecast, days, sessions } = await getInsights(filters, now);
+/** Forecast and unusual-activity panels. */
+export function Insights({ insights: { forecast, days, sessions }, filters }: { insights: InsightsData; filters: Filters }) {
   return (
     <div className="grid gap-3 lg:grid-cols-2">
       <Forecast f={forecast} />
-      <Unusual days={days.slice(0, 5)} sessions={sessions.slice(0, 5)} filters={filters} />
+      <Unusual days={days} sessions={sessions} filters={filters} />
     </div>
   );
 }
@@ -127,10 +126,10 @@ function Unusual({ days, sessions, filters }: { days: Spike[]; sessions: Spike[]
                         className="min-w-0 truncate underline decoration-line-strong underline-offset-2 hover:decoration-accent"
                         title={`${TOOL_LABELS[s.session.tool]} · ${s.session.sessionId}`}
                       >
-                        {displayTitle(s.label, 60) ?? shortId(s.session.sessionId)}
+                        {s.label || shortId(s.session.sessionId)}
                       </Link>
                     ) : (
-                      <span className="min-w-0 truncate">{displayTitle(s.label, 60) ?? s.key}</span>
+                      <span className="min-w-0 truncate">{s.label || s.key}</span>
                     )}
                     <span className="flex shrink-0 items-baseline gap-2 text-xs text-fg-3">
                       <span className="figure text-sm text-fg">{formatCost(s.value)}</span>

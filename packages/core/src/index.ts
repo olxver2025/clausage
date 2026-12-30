@@ -3,13 +3,8 @@ export { usageSpeed } from './speed.js';
 export * from './aggregate.js';
 export * from './pricing.js';
 export * from './loader.js';
-export {
-  createUsageWorker,
-  type UsageWorker,
-  type UsageWorkerLoadOptions,
-  type WorkerLoadOptions,
-  type SyncStatus,
-} from './usage-worker.js';
+export * from './usage-store.js';
+export { closeIndex, indexFile } from './file-index.js';
 export * from './sync.js';
 export * from './export.js';
 export * from './insights.js';
@@ -17,6 +12,7 @@ export * from './limits.js';
 export * from './claude-usage.js';
 export * from './codex-usage.js';
 export * from './usage-resets.js';
+export * from './autostart.js';
 export {
   readJsonlLines,
   walkFiles,
@@ -37,3 +33,4 @@ export { ampParser } from './parsers/amp.js';
 export { qwenParser } from './parsers/qwen.js';
 export { copilotParser } from './parsers/copilot.js';
 export { aiderParser } from './parsers/aider.js';
+export { antigravityParser } from './parsers/antigravity.js';

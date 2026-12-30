@@ -1,5 +1,3 @@
-"use client";
-
 import { useState } from "react";
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
 import { StackedBarChart } from "@/components/charts/StackedBarChart";

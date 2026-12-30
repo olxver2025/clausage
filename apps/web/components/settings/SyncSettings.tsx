@@ -1,11 +1,9 @@
-"use client";
-
 import { Button } from "@ui-sdk/react/button";
 import { FileInput, FileInputTrigger } from "@ui-sdk/react/file-input";
 import { Input } from "@ui-sdk/react/input";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import { useState, useTransition } from "react";
-import { saveMachineName, savePublish, saveSyncFolder, setUpSyncKey, syncNow, type ActionResult } from "@/app/actions";
+import { saveMachineName, savePublish, saveSyncFolder, setUpSyncKey, syncNow, type ActionResult } from "@/lib/actions";
 import { SettingRow } from "./SettingRow";
 
 export interface SyncSettingsProps {

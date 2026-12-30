@@ -1,17 +1,11 @@
-import { getSourcesSummary } from "@/lib/data";
 import { formatRelative } from "@/lib/format";
 import { TOOL_IDS, TOOL_LABELS } from "@/lib/tools";
+import type { SourcesSummary } from "@/server/data";
 import { DetailsDialog } from "./DetailsDialog";
 
 const PRICING_LABELS = { live: "downloaded now", cache: "cached", embedded: "embedded snapshot" } as const;
 
-export async function SourcesFooter() {
-  let summary;
-  try {
-    summary = await getSourcesSummary();
-  } catch (err) {
-    return <p className="text-xs text-critical">Could not read usage data: {(err as Error).message}</p>;
-  }
+export function SourcesFooter({ summary }: { summary: SourcesSummary }) {
   const { sources, pricing, warnings, loadedAt, timezone } = summary;
   const found = TOOL_IDS.filter((t) => sources[t]?.length);
   const pricingText = `LiteLLM prices, ${PRICING_LABELS[pricing.source]}${pricing.fetchedAt ? ` (${formatRelative(pricing.fetchedAt, loadedAt)})` : ""}`;

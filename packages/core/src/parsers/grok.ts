@@ -22,6 +22,7 @@ import type {
   ToolParser,
   UsageEvent,
 } from '../types.js';
+import { readJsonlIndexed } from '../file-index.js';
 import { countToolCall, toolCallName, toolCallsRecord } from './util.js';
 
 const TOOL = 'grok' as const;
@@ -311,6 +312,44 @@ function subagentChildIds(sessionDir: string): string[] {
   return out;
 }
 
+/** The numbers of a usage object, and of its per-model breakdown. */
+function slimUsage(usage: Obj): Obj {
+  const out: Obj = {};
+  for (const [k, v] of Object.entries(usage)) if (typeof v === 'number') out[k] = v;
+  if (isObj(usage.modelUsage)) {
+    out.modelUsage = Object.fromEntries(Object.entries(usage.modelUsage).flatMap(([model, v]) => (isObj(v) ? [[model, slimUsage(v)]] : [])));
+  }
+  return out;
+}
+
+/** Reduce an updates.jsonl record to what scanSession reads; message and tool content never leaves here. */
+function slimUpdate(rec: unknown): Obj | undefined {
+  if (!isObj(rec) || !isObj(rec.params) || !isObj(rec.params.update)) return undefined;
+  const { update } = rec.params;
+  const meta = isObj(rec.params._meta) ? rec.params._meta : {};
+  const um = isObj(update._meta) ? update._meta : {};
+  const kind = update.sessionUpdate;
+  let slim: Obj = {};
+  if (kind === 'user_message_chunk') slim = { sessionUpdate: kind, _meta: { promptIndex: um.promptIndex, modelId: um.modelId } };
+  else if (kind === 'tool_call') {
+    const tool = um['x.ai/tool'];
+    slim = { sessionUpdate: kind, toolCallId: update.toolCallId, _meta: isObj(tool) ? { 'x.ai/tool': { name: toolCallName(tool.name) } } : undefined };
+  } else if (kind === 'turn_completed') {
+    slim = {
+      sessionUpdate: kind,
+      prompt_id: update.prompt_id,
+      elapsed_ms: update.elapsed_ms,
+      usage: isObj(update.usage) ? slimUsage(update.usage) : undefined,
+    };
+  }
+  return { timestamp: rec.timestamp, params: { _meta: { agentTimestampMs: meta.agentTimestampMs, eventId: meta.eventId }, update: slim } };
+}
+
+/** events.jsonl: only turn starts and ends, and only their type and time. */
+function slimTurnMark(rec: unknown): Obj | undefined {
+  return isObj(rec) && (rec.type === 'turn_started' || rec.type === 'turn_ended') ? { type: rec.type, ts: rec.ts } : undefined;
+}
+
 async function scanSession(dir: string, dirName: string, cwdFallback: string): Promise<ScannedSession> {
   const summary = readJson(join(dir, 'summary.json'));
   const s: ScannedSession = {
@@ -342,7 +381,7 @@ async function scanSession(dir: string, dirName: string, cwdFallback: string): P
   if (isFile(updates)) {
     s.hasUpdates = true;
     let lastTs: number | undefined;
-    for (const rec of await jsonl(updates)) {
+    for (const rec of await readJsonlIndexed('grok-updates/1', updates, slimUpdate)) {
       if (!isObj(rec) || !isObj(rec.params)) continue;
       const params = rec.params;
       const update = params.update;
@@ -385,7 +424,7 @@ async function scanSession(dir: string, dirName: string, cwdFallback: string): P
   const events = join(dir, 'events.jsonl');
   if (isFile(events)) {
     let start: number | undefined;
-    for (const rec of await jsonl(events)) {
+    for (const rec of await readJsonlIndexed('grok-events/1', events, slimTurnMark)) {
       if (!isObj(rec)) continue;
       const t = parseTime(rec.ts);
       if (t === undefined) continue;

@@ -3,7 +3,7 @@ import { Ticker } from "@/components/charts/Ticker";
 import type { ValueFormat } from "@/lib/format";
 import { formatDayKey, formatRelative } from "@/lib/format";
 import { TOOL_SHORT_LABELS, TOOL_LABELS } from "@/lib/tools";
-import type { DayStats } from "./stats";
+import type { DayStats } from "@/server/stats";
 
 export function TodayStrip({ day, stats, now }: { day: string; stats: DayStats; now: number }) {
   return (

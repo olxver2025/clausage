@@ -1,11 +1,9 @@
-"use client";
-
 import type { ToolId, ToolLimitConfig } from "@clausage/core";
 import { Button } from "@ui-sdk/react/button";
 import { NumberInput, NumberInputControl, NumberInputGroup } from "@ui-sdk/react/number-input";
 import { Select, SelectContent, SelectItem, SelectItemIndicator, SelectTrigger, SelectValue } from "@ui-sdk/react/select";
 import { useState, useTransition } from "react";
-import { saveToolLimits, type ActionResult } from "@/app/actions";
+import { saveToolLimits, type ActionResult } from "@/lib/actions";
 import { ToolIcon } from "@/components/icons/BrandIcon";
 import { formatCompact } from "@/lib/format";
 import { TOOL_LABELS } from "@/lib/tools";

@@ -22,9 +22,12 @@
  * name (and MCP namespace) is kept. Titles (from the state
  * SQLite `threads.title` or session_index.jsonl `thread_name`) are kept as session titles.
  */
-import { readdir, stat } from 'node:fs/promises';
+import { statSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { readCodexUsageHistory } from '../codex-usage.js';
+import { codexUsageHistoryFile, readCodexUsageHistory } from '../codex-usage.js';
+import { decodeEvents, encodeEvents, type EventColumns } from '../event-codec.js';
+import { readIndexed, type IndexedReader, type ReadResult } from '../file-index.js';
 import type {
   LoadOptions,
   ParseResult,
@@ -37,9 +40,9 @@ import {
   envPaths,
   exists,
   homeDir,
-  mapLimit,
   normalizePath,
   readJsonlFile,
+  scanLines,
   toEpochMs,
   toolCallName,
   toolCallsRecord,
@@ -47,8 +50,6 @@ import {
 } from './util.js';
 
 const TOOL = 'codex' as const;
-/** rollout files parsed at once (bounds peak memory: some are tens of MB of text) */
-const READ_CONCURRENCY = 4;
 const ROLLOUT_RE = /^rollout-.*\.jsonl(\.zst)?$/i;
 const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/i;
 const TOOL_CALL_TYPES = new Set([
@@ -175,6 +176,30 @@ function threadSourceIsSub(meta: Obj): boolean {
 }
 
 /**
+ * One rollout on its own: everything that doesn't depend on other files (response ids already counted
+ * elsewhere) or on the thread database (title, and fallbacks for a missing cwd, model or provider).
+ */
+export interface CodexRollout {
+  events: UsageEvent[];
+  session: SessionInfo | null;
+  method: CodexFileResult['method'];
+  /** parsed lines, to pick the most complete of several copies */
+  lineCount: number;
+  /** every response id this rollout accounts for, in order */
+  responseIds: string[];
+  /** ids of `events` that stand for a response id (`codex:<response id>`) */
+  responseEvents: Set<string>;
+  /** models named by the rollout's own turn contexts */
+  contextModels: string[];
+  /** the rollout itself doesn't say; the thread database may */
+  missing: { cwd: boolean; provider: boolean };
+  rates: RateColumns;
+}
+
+/** Placeholder for a model only the thread database can name; never leaves this module. */
+const UNRESOLVED_MODEL = '\u0000unresolved';
+
+/**
  * Parse one rollout's lines into usage events and one session. Pure (apart from ctx dedupe).
  */
 export function parseCodexRolloutLines(
@@ -182,9 +207,56 @@ export function parseCodexRolloutLines(
   ctx: CodexParseContext,
   opts: CodexParseOptions = {},
 ): CodexFileResult {
+  return resolveRollout(foldRollout(rawLines, opts), ctx);
+}
+
+/** Apply the cross-file context to a rollout. Mutates and returns its events and session. */
+function resolveRollout(r: CodexRollout, ctx: CodexParseContext): CodexFileResult {
+  const { session } = r;
+  if (!session) return { events: [], session: null, method: 'none' };
+  const tmeta = ctx.threadMeta?.get(session.sessionId);
+  const counted = new Set<string>();
+  for (const id of r.responseIds) {
+    if (ctx.seenResponseIds.has(id)) counted.add(`codex:${id}`);
+    else ctx.seenResponseIds.add(id);
+  }
+  const events = counted.size ? r.events.filter((e) => !(counted.has(e.id) && r.responseEvents.has(e.id))) : r.events;
+  const project = r.missing.cwd && tmeta?.cwd ? normalizePath(tmeta.cwd) : undefined;
+  if (project !== undefined) session.project = project;
+  const provider = r.missing.provider ? tmeta?.provider : undefined;
+  const models = new Set<string>();
+  for (const e of events) {
+    if (e.model === UNRESOLVED_MODEL) e.model = tmeta?.model ?? 'unknown';
+    if (project !== undefined) e.project = project;
+    if (provider) e.provider = provider;
+    models.add(e.model);
+  }
+  for (const m of r.contextModels) models.add(m);
+  session.models = [...models];
+  if (tmeta?.title) session.title = tmeta.title;
+  return { events, session, method: r.method === 'records' ? 'records' : events.length ? 'token_count' : 'none' };
+}
+
+/** Reduce one rollout's lines, independent of every other file. */
+function foldRollout(rawLines: unknown[], opts: CodexParseOptions = {}): CodexRollout {
   const lines: Line[] = [];
   for (const l of rawLines) if (isObj(l)) lines.push(l as Line);
-  if (lines.length === 0) return { events: [], session: null, method: 'none' };
+  const rates = collectRates(lines);
+  const responseIds: string[] = [];
+  const responseEvents = new Set<string>();
+  const seenResponseIds = new Set<string>();
+  const none: CodexRollout = {
+    events: [],
+    session: null,
+    method: 'none',
+    lineCount: rawLines.length,
+    responseIds,
+    responseEvents,
+    contextModels: [],
+    missing: { cwd: false, provider: false },
+    rates,
+  };
+  if (lines.length === 0) return none;
 
   const ord = (l: Line, i: number) => (typeof l.ordinal === 'number' ? l.ordinal : i);
 
@@ -197,10 +269,9 @@ export function parseCodexRolloutLines(
     }
   }
   const threadId = str(meta.id) ?? opts.fileId;
-  if (!threadId) return { events: [], session: null, method: 'none' };
+  if (!threadId) return none;
   const rootId = str(meta.session_id) ?? threadId;
   const isSubagent = rootId !== threadId || threadSourceIsSub(meta);
-  const tmeta = ctx.threadMeta?.get(threadId);
 
   // Copied-history prefix: ordinal < subagent_history_start_ordinal (ignored when past EOF).
   let maxOrd = -1;
@@ -245,8 +316,8 @@ export function parseCodexRolloutLines(
   const useRecords = hasOwnRecords && !opts.forceTokenCount;
   if (!useRecords) firstRecordIdx = Infinity;
 
-  const metaCwd = str(meta.cwd) ?? tmeta?.cwd;
-  const provider = str(meta.model_provider) ?? tmeta?.provider;
+  const metaCwd = str(meta.cwd);
+  const provider = str(meta.model_provider);
 
   const events: UsageEvent[] = [];
   const timestamps: number[] = [];
@@ -288,8 +359,7 @@ export function parseCodexRolloutLines(
     curModel ??
     settingsModel ??
     worldModel ??
-    tmeta?.model ??
-    'unknown';
+    UNRESOLVED_MODEL;
 
   const recordTier = (p: Obj) => str(isObj(p.usage) ? p.usage.service_tier : undefined) ?? str(p.service_tier);
   const pushEvent = (id: string, ts: number, u: Usage, model: string, speed = serviceTier) => {
@@ -363,8 +433,10 @@ export function parseCodexRolloutLines(
         if (!u) break;
         const rid = str(p.response_id);
         if (rid) {
-          if (ctx.seenResponseIds.has(rid)) break;
-          ctx.seenResponseIds.add(rid);
+          if (seenResponseIds.has(rid)) break;
+          seenResponseIds.add(rid);
+          responseIds.push(rid);
+          responseEvents.add(`codex:${rid}`);
         }
         pushEvent(rid ? `codex:${rid}` : `codex:${threadId}:rec:${o}`, ts, u, resolveModel(str(p.turn_id)), recordTier(p));
         break;
@@ -380,8 +452,10 @@ export function parseCodexRolloutLines(
         const tid = str(rec.thread_id);
         if (tid && tid !== threadId) break;
         const u = readUsage(rec.usage);
-        if (!u || ctx.seenResponseIds.has(cid)) break;
-        ctx.seenResponseIds.add(cid);
+        if (!u || seenResponseIds.has(cid)) break;
+        seenResponseIds.add(cid);
+        responseIds.push(cid);
+        responseEvents.add(`codex:${cid}`);
         const prevModel = isObj(p.resume_metadata) && isObj(p.resume_metadata.previous_turn_settings)
           ? str(p.resume_metadata.previous_turn_settings.model)
           : undefined;
@@ -478,10 +552,8 @@ export function parseCodexRolloutLines(
 
   if (Number.isFinite(metaTs)) timestamps.push(metaTs);
   const finite = timestamps.filter(Number.isFinite);
-  const startedAt = finite.length ? Math.min(...finite) : 0;
-  const endedAt = finite.length ? Math.max(...finite) : 0;
-  const models = [...new Set(events.map((e) => e.model))];
-  for (const m of contextModels) if (!models.includes(m)) models.push(m);
+  const startedAt = finite.length ? finite.reduce((a, b) => Math.min(a, b)) : 0;
+  const endedAt = finite.length ? finite.reduce((a, b) => Math.max(a, b)) : 0;
 
   const session: SessionInfo = {
     tool: TOOL,
@@ -496,15 +568,24 @@ export function parseCodexRolloutLines(
     assistantMessages: sawItemCompleted ? agentMsgs : sawLegacyMsg ? legacyAgent : respAgent,
     toolCalls,
     turns: turnIds.size + anonTurns,
-    models,
+    models: [], // set by resolveRollout, once duplicates of other files are gone
   };
   const byName = toolCallsRecord(toolNames);
   if (byName) session.toolCallsByName = byName;
-  if (tmeta?.title) session.title = tmeta.title;
   const version = str(meta.cli_version);
   if (version) session.version = version;
 
-  return { events, session, method: useRecords ? 'records' : events.length ? 'token_count' : 'none' };
+  return {
+    events,
+    session,
+    method: useRecords ? 'records' : events.length ? 'token_count' : 'none',
+    lineCount: rawLines.length,
+    responseIds,
+    responseEvents,
+    contextModels: [...contextModels],
+    missing: { cwd: !metaCwd, provider: !provider },
+    rates,
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -523,88 +604,166 @@ function fileIdOf(file: string): string | undefined {
   return UUID_RE.exec(path.basename(file))?.[1]?.toLowerCase();
 }
 
-/**
- * Drop the bulky text (messages, reasoning, tool output, compaction history, instructions) from
- * a rollout line, keeping only the fields parseCodexRolloutLines and readCodexRateLimits read.
- */
-function slimLine(v: unknown): unknown {
-  if (!isObj(v) || !isObj(v.payload)) return v;
-  const p = v.payload;
-  let payload: Obj | undefined;
-  switch (v.type) {
-    case 'response_item':
-      payload = { type: p.type, role: p.role, call_id: p.call_id, id: p.id };
+/** The numbers and short codes of a usage object. */
+function slimUsage(v: unknown): unknown {
+  if (!isObj(v)) return undefined;
+  return {
+    input_tokens: v.input_tokens,
+    output_tokens: v.output_tokens,
+    cached_input_tokens: v.cached_input_tokens,
+    cache_write_input_tokens: v.cache_write_input_tokens,
+    reasoning_output_tokens: v.reasoning_output_tokens,
+    total_tokens: v.total_tokens,
+    service_tier: v.service_tier,
+  };
+}
+
+function slimUsageRecord(p: Obj): Obj {
+  return { thread_id: p.thread_id, turn_id: p.turn_id, response_id: p.response_id, service_tier: p.service_tier, usage: slimUsage(p.usage) };
+}
+
+function slimWindow(v: unknown): unknown {
+  return isObj(v) ? { used_percent: v.used_percent, window_minutes: v.window_minutes, resets_at: v.resets_at } : undefined;
+}
+
+function slimPayload(type: unknown, p: Obj): Obj {
+  switch (type) {
+    case 'session_meta':
+      return {
+        id: p.id,
+        session_id: p.session_id,
+        parent_thread_id: p.parent_thread_id,
+        forked_from_id: p.forked_from_id,
+        subagent_history_start_ordinal: p.subagent_history_start_ordinal,
+        timestamp: p.timestamp,
+        cwd: p.cwd,
+        cli_version: p.cli_version,
+        model_provider: p.model_provider,
+        thread_source: p.thread_source,
+        source: isObj(p.source) && 'subagent' in p.source ? { subagent: true } : undefined,
+      };
+    case 'response_item': {
+      const slim: Obj = { type: p.type, role: p.role, call_id: p.call_id, id: p.id };
       // tool calls: keep the tool's name (never its arguments, input or output)
       if (typeof p.type === 'string' && TOOL_CALL_TYPES.has(p.type)) {
-        payload.name = toolCallName(p.name);
-        payload.namespace = toolCallName(p.namespace);
+        slim.name = toolCallName(p.name);
+        slim.namespace = toolCallName(p.namespace);
       }
-      break;
-    case 'turn_context':
-      payload = {
-        turn_id: p.turn_id,
-        model: p.model,
-        cwd: p.cwd,
-        collaboration_mode:
-          isObj(p.collaboration_mode) && isObj(p.collaboration_mode.settings)
-            ? { settings: { model: p.collaboration_mode.settings.model } }
-            : undefined,
-      };
-      break;
+      return slim;
+    }
+    case 'turn_context': {
+      const mode = isObj(p.collaboration_mode) && isObj(p.collaboration_mode.settings) ? p.collaboration_mode.settings : undefined;
+      return { turn_id: p.turn_id, model: p.model, cwd: p.cwd, collaboration_mode: mode ? { settings: { model: mode.model } } : undefined };
+    }
     case 'world_state':
-      payload = { state: isObj(p.state) ? { model: p.state.model } : undefined };
-      break;
+      return { state: isObj(p.state) ? { model: p.state.model } : undefined };
+    case 'token_usage_record':
+      return slimUsageRecord(p);
     case 'compacted': {
-      const rm = p.resume_metadata;
-      const prev = isObj(rm) && isObj(rm.previous_turn_settings) ? rm.previous_turn_settings : undefined;
-      payload = {
+      const prev = isObj(p.resume_metadata) && isObj(p.resume_metadata.previous_turn_settings) ? p.resume_metadata.previous_turn_settings : undefined;
+      return {
         compaction_response_id: p.compaction_response_id,
-        latest_token_usage_record: p.latest_token_usage_record,
+        latest_token_usage_record: isObj(p.latest_token_usage_record) ? slimUsageRecord(p.latest_token_usage_record) : undefined,
         resume_metadata: prev ? { previous_turn_settings: { model: prev.model } } : undefined,
       };
-      break;
-    }
-    case 'session_meta': {
-      const { base_instructions: _b, instructions: _i, ...rest } = p;
-      payload = rest;
-      break;
     }
     case 'event_msg':
-      if (p.type === 'item_completed') {
-        payload = { type: p.type, item: isObj(p.item) ? { type: p.item.type } : undefined };
-      } else if (p.type === 'user_message' || p.type === 'agent_message') {
-        payload = { type: p.type };
+      switch (p.type) {
+        case 'item_completed':
+          return { type: p.type, item: isObj(p.item) ? { type: p.item.type } : undefined };
+        case 'task_started':
+        case 'task_complete':
+        case 'turn_aborted':
+          return { type: p.type, turn_id: p.turn_id, duration_ms: p.duration_ms };
+        case 'thread_settings_applied': {
+          const t = isObj(p.thread_settings) ? p.thread_settings : undefined;
+          return { type: p.type, thread_id: p.thread_id, thread_settings: t ? { model: t.model, service_tier: t.service_tier } : undefined };
+        }
+        case 'token_count': {
+          const info = isObj(p.info) ? p.info : undefined;
+          const rl = isObj(p.rate_limits) ? p.rate_limits : undefined;
+          return {
+            type: p.type,
+            service_tier: p.service_tier,
+            info: info
+              ? {
+                  service_tier: info.service_tier,
+                  usage: isObj(info.usage) ? { service_tier: info.usage.service_tier } : undefined,
+                  total_token_usage: slimUsage(info.total_token_usage),
+                  last_token_usage: slimUsage(info.last_token_usage),
+                }
+              : undefined,
+            rate_limits: rl
+              ? {
+                  primary: slimWindow(rl.primary),
+                  secondary: slimWindow(rl.secondary),
+                  plan_type: rl.plan_type,
+                  limit_id: rl.limit_id,
+                  rate_limit_reached_type: rl.rate_limit_reached_type,
+                }
+              : undefined,
+          };
+        }
       }
-      break;
+      return { type: p.type };
+    default:
+      return { type: p.type };
   }
-  if (!payload) return v;
-  const out: Obj = { type: v.type, payload };
+}
+
+/**
+ * Reduce a rollout line to the fields foldRollout reads. An allow-list, not a filter: slimmed lines
+ * are kept on disk to continue a live rollout, so nothing unrecognised (text above all) may pass.
+ */
+function slimLine(v: unknown): unknown {
+  if (!isObj(v)) return null;
+  const out: Obj = { type: v.type };
+  if (isObj(v.payload)) out.payload = slimPayload(v.type, v.payload);
   if ('timestamp' in v) out.timestamp = v.timestamp;
   if ('ordinal' in v) out.ordinal = v.ordinal;
   return out;
 }
 
-// Parsed (slimmed) lines per rollout file, reused while the file's size and mtime are unchanged.
-// Most rollouts are immutable once a session ends, so repeat loads only re-parse live files.
-const lineCache = new Map<string, { size: number; mtimeMs: number; lines: Promise<unknown[]> }>();
+// Tool output, reasoning and tool lists are most of a rollout's bytes, and only their timestamp and
+// position matter. They are recognised by the start of the line and never decoded or parsed.
+const BULKY_RE = /^\{"timestamp":"([^"\\]+)","ordinal":(\d+),"type":"response_item","payload":\{"type":"(custom_tool_call_output|function_call_output|reasoning|additional_tools)"/;
 
-async function readLines(file: string): Promise<unknown[]> {
-  const st = await stat(file);
-  const hit = lineCache.get(file);
-  if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.lines;
-  const lines = readJsonlFile(file, slimLine);
-  lineCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, lines });
-  lines.catch(() => {
-    if (lineCache.get(file)?.lines === lines) lineCache.delete(file);
+/** A rollout's slimmed lines as JSON: kept beside the reduced form so a live rollout can be continued. */
+function readRollout(file: string, _birthMs: number, prev?: { offset: number; resume: Uint8Array | null }): ReadResult<CodexRollout> {
+  const continued = !!prev?.resume;
+  const lines: unknown[] = continued ? (JSON.parse(Buffer.from(prev.resume!).toString('utf8')) as unknown[]) : [];
+  const offset = scanLines(file, continued ? prev.offset : 0, (parse, buf, start, end) => {
+    if (end - start > 512) {
+      const m = BULKY_RE.exec(buf.toString('latin1', start, start + 200));
+      if (m) {
+        lines.push({ type: 'response_item', payload: { type: m[3] }, timestamp: m[1], ordinal: Number(m[2]) });
+        return;
+      }
+    }
+    lines.push(slimLine(parse()));
   });
-  return lines;
+  const fileId = fileIdOf(file);
+  const value = foldRollout(lines, fileId ? { fileId } : {});
+  // A finished rollout is never continued; don't store its lines for nothing.
+  const live = Date.now() - statSync(file).mtimeMs < 7 * 86_400_000;
+  return live ? { value, offset, resume: Buffer.from(JSON.stringify(lines)) } : { value, offset: 0 };
 }
 
-/** Forget cached lines for files under `root` that are no longer there. */
-function pruneLineCache(root: string, live: ReadonlySet<string>): void {
-  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
-  for (const f of lineCache.keys()) if (f.startsWith(prefix) && !live.has(f)) lineCache.delete(f);
-}
+type StoredRollout = Omit<CodexRollout, 'events'> & { events: EventColumns };
+
+const rolloutReader: IndexedReader<CodexRollout> = {
+  kind: 'codex/1',
+  async read(file, birthMs, prev) {
+    if (!file.toLowerCase().endsWith('.zst')) return readRollout(file, birthMs, prev);
+    const fileId = fileIdOf(file);
+    return { value: foldRollout(await readJsonlFile(file, slimLine), fileId ? { fileId } : {}), offset: 0 };
+  },
+  encode: (r): StoredRollout => ({ ...r, events: encodeEvents(r.events) }),
+  decode: (stored) => {
+    const s = stored as StoredRollout;
+    return { ...s, events: decodeEvents(s.events) };
+  },
+};
 
 /** Read titles / cwd / model from `state_*.sqlite` threads (read-only) and session_index.jsonl. */
 export async function readCodexThreadMeta(
@@ -681,109 +840,149 @@ async function load(opts: LoadOptions): Promise<ParseResult> {
   const ctx: CodexParseContext = { seenResponseIds: new Set(), threadMeta: new Map() };
 
   // Group candidate files by thread id across roots, sessions/archived and .jsonl/.jsonl.zst.
-  const groups = new Map<string, string[]>();
-  const anonymous: string[] = [];
+  const candidates: Array<{ file: string; id?: string }> = [];
   for (const root of roots) {
     if (!(await exists(root))) continue;
     const files = await collectRollouts(root);
-    pruneLineCache(root, new Set(files));
     if (files.length === 0 && !(await exists(path.join(root, 'sessions')))) continue;
     result.sources.push(normalizePath(root));
     const tm = await readCodexThreadMeta(root, opts.warn);
     for (const [k, v] of tm) ctx.threadMeta!.set(k, { ...ctx.threadMeta!.get(k), ...v });
-    for (const f of files) {
-      const id = fileIdOf(f);
-      if (!id) anonymous.push(f);
-      else groups.set(id, [...(groups.get(id) ?? []), f]);
-    }
+    for (const file of files) candidates.push({ file, id: fileIdOf(file) });
   }
-
-  // Rollouts are read a few at a time: each one's full text and parsed lines (before slimming) are
-  // large, and reading them all at once held every file in memory together.
-  const jobs: Array<() => Promise<{ lines: unknown[]; fileId?: string }>> = [];
-  for (const [id, files] of groups) {
-    jobs.push(
-      async () => {
-        if (files.length === 1) return { lines: await readLines(files[0]!), fileId: id };
-        // Same rollout in several places (live .jsonl vs compressed .zst vs archived): keep the
-        // most complete copy (most lines, then newest mtime).
-        let best: { lines: unknown[]; mtime: number } | null = null;
-        for (const f of files) {
-          try {
-            const lines = await readLines(f);
-            const mtime = (await stat(f)).mtimeMs;
-            if (!best || lines.length > best.lines.length || (lines.length === best.lines.length && mtime > best.mtime)) {
-              best = { lines, mtime };
-            }
-          } catch (err) {
-            opts.warn?.(`codex: failed to read ${f}: ${(err as Error).message}`);
-          }
-        }
-        return { lines: best?.lines ?? [], fileId: id };
-      },
-    );
-  }
-  for (const f of anonymous) jobs.push(() => readLines(f).then((lines) => ({ lines })));
-
-  const settled = await mapLimit(jobs, READ_CONCURRENCY, (job) =>
-    job().then(
-      (value) => ({ status: 'fulfilled' as const, value }),
-      (reason: unknown) => ({ status: 'rejected' as const, reason }),
-    ),
+  const rollouts = await readIndexed(
+    candidates.map((c) => c.file),
+    rolloutReader,
+    (f, err) => opts.warn?.(`codex: failed to read ${f}: ${err.message}`),
   );
+
+  const best = new Map<string, { r: CodexRollout; file: string }>();
+  const parsed: Array<{ id: string; r: CodexRollout }> = [];
+  rollouts.forEach((r, i) => {
+    if (!r) return;
+    const { file, id } = candidates[i]!;
+    if (!id) {
+      parsed.push({ id: '', r });
+      return;
+    }
+    // Same rollout in several places (live .jsonl vs compressed .zst vs archived): keep the
+    // most complete copy (most lines, then newest mtime).
+    const prev = best.get(id);
+    if (!prev || r.lineCount > prev.r.lineCount || (r.lineCount === prev.r.lineCount && mtimeOf(file) > mtimeOf(prev.file))) best.set(id, { r, file });
+  });
+  for (const [id, { r }] of best) parsed.push({ id, r });
   // Deterministic processing order (dedupe keeps the first): sort by thread id.
-  const parsed = settled
-    .flatMap((s) => {
-      if (s.status === 'fulfilled') return [s.value];
-      opts.warn?.(`codex: ${(s.reason as Error)?.message ?? s.reason}`);
-      return [];
-    })
-    .sort((a, b) => (a.fileId ?? '').localeCompare(b.fileId ?? ''));
+  parsed.sort((a, b) => a.id.localeCompare(b.id));
 
   const seenThreads = new Set<string>();
-  for (const { lines, fileId } of parsed) {
-    const r = parseCodexRolloutLines(lines, ctx, fileId ? { fileId } : {});
+  for (const { r: rollout } of parsed) {
+    const r = resolveRollout(rollout, ctx);
     if (!r.session) continue;
     if (seenThreads.has(r.session.sessionId)) continue;
     seenThreads.add(r.session.sessionId);
-    result.events.push(...r.events);
+    for (const e of r.events) result.events.push(e);
     result.sessions.push(r.session);
   }
   result.events.sort((a, b) => a.timestamp - b.timestamp);
-  const { limits, limitHits } = collectRateLimits(parsed.map((p) => p.lines));
+  const { limits, limitHits } = collectRateLimits(parsed.map((p) => p.r.rates));
   result.limits = [...limits, ...(opts.paths?.codex?.length ? [] : readCodexUsageHistory())].sort((a, b) => a.timestamp - b.timestamp);
   result.limitHits = limitHits;
   return result;
 }
 
-function toLimitWindow(v: unknown): LimitWindow | undefined {
-  if (!isObj(v) || typeof v.used_percent !== 'number' || typeof v.window_minutes !== 'number' || typeof v.resets_at !== 'number') return undefined;
-  return { usedPercent: v.used_percent, windowMinutes: v.window_minutes, resetsAt: v.resets_at * 1000 };
+function mtimeOf(file: string): number {
+  return statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+}
+
+/** Changes whenever a load would read something different. */
+async function fingerprint(opts: LoadOptions): Promise<string> {
+  const roots = opts.paths?.codex?.length ? opts.paths.codex.map((p) => path.resolve(p)) : defaultPaths();
+  const parts: string[] = [];
+  const add = (f: string) => {
+    const st = statSync(f, { throwIfNoEntry: false });
+    if (st) parts.push(`${f}|${st.size}|${st.mtimeMs}`);
+  };
+  for (const root of roots) {
+    for (const f of await collectRollouts(root)) add(f);
+    add(path.join(root, 'session_index.jsonl'));
+    // titles live in the state database; its WAL changes with every write
+    for (const name of await readdir(root).catch(() => [] as string[])) if (/^state_\d+\.sqlite(-wal)?$/i.test(name)) add(path.join(root, name));
+  }
+  add(codexUsageHistoryFile());
+  return parts.join('\n');
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rate-limit snapshots
+
+/** Every rate-limit report of a rollout, columnar: thousands per file, nearly all repeats. */
+interface RateColumns {
+  /** the rollout's own session id */
+  sessionId?: string;
+  /** per report: timestamp, then used % / window minutes / reset (epoch s) of primary and secondary; NaN = not given */
+  nums: Float64Array;
+  /** per report: plan_type, limit_id, rate_limit_reached_type as indexes into `strings` (0 = not given) */
+  codes: Uint16Array;
+  strings: string[];
+}
+const RATE_NUMS = 7;
+const RATE_CODES = 3;
+
+function collectRates(lines: readonly Line[]): RateColumns {
+  const nums: number[] = [];
+  const codes: number[] = [];
+  const strings: string[] = [''];
+  let sessionId: string | undefined;
+  const code = (v: unknown): number => {
+    const s = str(v);
+    if (!s) return 0;
+    const i = strings.indexOf(s);
+    return i > 0 ? i : strings.push(s) - 1;
+  };
+  const window = (v: unknown): number[] => {
+    const get = (k: string) => (isObj(v) && typeof v[k] === 'number' ? (v[k] as number) : NaN);
+    return [get('used_percent'), get('window_minutes'), get('resets_at')];
+  };
+  for (const l of lines) {
+    const p = isObj(l.payload) ? l.payload : null;
+    if (!p) continue;
+    if (l.type === 'session_meta') sessionId ??= str(p.id);
+    if (l.type !== 'event_msg' || p.type !== 'token_count' || !isObj(p.rate_limits)) continue;
+    const ts = toEpochMs(l.timestamp);
+    if (!Number.isFinite(ts)) continue;
+    const rl = p.rate_limits;
+    nums.push(ts, ...window(rl.primary), ...window(rl.secondary));
+    codes.push(code(rl.plan_type), code(rl.limit_id), code(rl.rate_limit_reached_type));
+  }
+  return { ...(sessionId ? { sessionId } : {}), nums: Float64Array.from(nums), codes: Uint16Array.from(codes), strings };
 }
 
 /**
  * Every rate-limit snapshot (from token_count events) across all rollouts, keeping only the ones
  * that changed something, plus the moments Codex reported a limit as reached.
  */
-function collectRateLimits(files: unknown[][]): { limits: LimitSnapshot[]; limitHits: LimitHit[] } {
+function collectRateLimits(files: readonly RateColumns[]): { limits: LimitSnapshot[]; limitHits: LimitHit[] } {
   const all: LimitSnapshot[] = [];
   const hits: LimitHit[] = [];
-  for (const lines of files) {
-    for (const v of lines) {
-      if (!isObj(v) || v.type !== 'event_msg') continue;
-      const p = isObj(v.payload) ? v.payload : null;
-      if (!p || p.type !== 'token_count' || !isObj(p.rate_limits)) continue;
-      const rl = p.rate_limits;
+  for (const { nums, codes, strings } of files) {
+    const window = (at: number): LimitWindow | undefined => {
+      const usedPercent = nums[at]!;
+      const windowMinutes = nums[at + 1]!;
+      const resetsAt = nums[at + 2]!;
+      return Number.isNaN(usedPercent) || Number.isNaN(windowMinutes) || Number.isNaN(resetsAt) ? undefined : { usedPercent, windowMinutes, resetsAt: resetsAt * 1000 };
+    };
+    for (let i = 0, a = 0, c = 0; a < nums.length; i++, a = i * RATE_NUMS, c = i * RATE_CODES) {
       // Codex reports several limit buckets; the 'codex' one (or an unnamed one) carries the usage windows.
-      if (rl.limit_id !== undefined && rl.limit_id !== null && rl.limit_id !== 'codex') continue;
-      const ts = toEpochMs(v.timestamp);
-      if (!Number.isFinite(ts)) continue;
-      const reached = str(rl.rate_limit_reached_type);
-      if (reached) hits.push({ tool: TOOL, timestamp: ts, kind: reached });
-      const primary = toLimitWindow(rl.primary);
-      const secondary = toLimitWindow(rl.secondary);
+      const bucket = strings[codes[c + 1]!]!;
+      if (bucket && bucket !== 'codex') continue;
+      const timestamp = nums[a]!;
+      const reached = strings[codes[c + 2]!]!;
+      if (reached) hits.push({ tool: TOOL, timestamp, kind: reached });
+      const primary = window(a + 1);
+      const secondary = window(a + 4);
       if (!primary && !secondary) continue;
-      all.push({ tool: TOOL, timestamp: ts, ...(primary ? { primary } : {}), ...(secondary ? { secondary } : {}), ...(str(rl.plan_type) ? { planType: str(rl.plan_type) } : {}) });
+      const planType = strings[codes[c]!]!;
+      all.push({ tool: TOOL, timestamp, ...(primary ? { primary } : {}), ...(secondary ? { secondary } : {}), ...(planType ? { planType } : {}) });
     }
   }
   all.sort((a, b) => a.timestamp - b.timestamp);
@@ -809,6 +1008,7 @@ export const codexParser: ToolParser = {
   tool: TOOL,
   defaultPaths,
   load,
+  fingerprint,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -831,60 +1031,48 @@ export interface CodexRateLimits {
   sessionId?: string;
 }
 
-function readWindow(v: unknown): CodexRateWindow | null {
-  if (!isObj(v) || typeof v.used_percent !== 'number') return null;
-  const w: CodexRateWindow = { used_percent: v.used_percent };
-  if (typeof v.window_minutes === 'number') w.window_minutes = v.window_minutes;
-  if (typeof v.resets_at === 'number') w.resets_at = v.resets_at;
-  return w;
-}
-
 /**
  * Latest rate-limit snapshot across the most recently modified rollouts, or null if none.
- * Only scans the `maxFiles` newest files (default 8).
+ * Only looks at the `maxFiles` newest files (default 8).
  */
 export async function readCodexRateLimits(
   opts: { paths?: string[]; maxFiles?: number } = {},
 ): Promise<CodexRateLimits | null> {
   const roots = opts.paths?.length ? opts.paths.map((p) => path.resolve(p)) : defaultPaths();
   const files: Array<{ f: string; m: number }> = [];
-  for (const root of roots) {
-    if (!(await exists(root))) continue;
-    for (const f of await collectRollouts(root)) {
-      try {
-        files.push({ f, m: (await stat(f)).mtimeMs });
-      } catch {
-        /* ignore */
-      }
-    }
-  }
+  for (const root of roots) for (const f of await collectRollouts(root)) files.push({ f, m: mtimeOf(f) });
   files.sort((a, b) => b.m - a.m);
+  const newest = files.slice(0, opts.maxFiles ?? 8).map(({ f }) => f);
   let best: CodexRateLimits | null = null;
-  for (const { f } of files.slice(0, opts.maxFiles ?? 8)) {
-    let sid: string | undefined;
-    try {
-      for (const v of await readLines(f)) {
-        if (!isObj(v)) continue;
-        const p = isObj(v.payload) ? v.payload : null;
-        if (!p) continue;
-        if (v.type === 'session_meta' && !sid) sid = str(p.id);
-        if (v.type !== 'event_msg' || p.type !== 'token_count' || !isObj(p.rate_limits)) continue;
-        const ts = toEpochMs(v.timestamp);
-        if (!Number.isFinite(ts) || (best && ts <= best.timestamp)) continue;
-        const rl = p.rate_limits;
-        const snap: CodexRateLimits = {
-          primary: readWindow(rl.primary),
-          secondary: readWindow(rl.secondary),
-          timestamp: ts,
-        };
-        if (!snap.primary && !snap.secondary) continue;
-        if (str(rl.plan_type)) snap.plan_type = str(rl.plan_type);
-        if (str(rl.limit_id)) snap.limit_id = str(rl.limit_id);
-        if (sid) snap.sessionId = sid;
-        best = snap;
-      }
-    } catch {
-      /* ignore unreadable file */
+  // unreadable files are skipped
+  for (const r of await readIndexed(newest, rolloutReader, () => {})) {
+    if (!r) continue;
+    const { nums, codes, strings, sessionId } = r.rates;
+    const window = (at: number): CodexRateWindow | null =>
+      Number.isNaN(nums[at]!)
+        ? null
+        : {
+            used_percent: nums[at]!,
+            ...(Number.isNaN(nums[at + 1]!) ? {} : { window_minutes: nums[at + 1]! }),
+            ...(Number.isNaN(nums[at + 2]!) ? {} : { resets_at: nums[at + 2]! }),
+          };
+    for (let i = 0; i * RATE_NUMS < nums.length; i++) {
+      const a = i * RATE_NUMS;
+      const c = i * RATE_CODES;
+      if (best && nums[a]! <= best.timestamp) continue;
+      const primary = window(a + 1);
+      const secondary = window(a + 4);
+      if (!primary && !secondary) continue;
+      const plan = strings[codes[c]!]!;
+      const limit = strings[codes[c + 1]!]!;
+      best = {
+        primary,
+        secondary,
+        timestamp: nums[a]!,
+        ...(plan ? { plan_type: plan } : {}),
+        ...(limit ? { limit_id: limit } : {}),
+        ...(sessionId ? { sessionId } : {}),
+      };
     }
   }
   return best;

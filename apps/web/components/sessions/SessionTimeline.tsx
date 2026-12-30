@@ -1,4 +1,3 @@
-"use client";
 import { dtf } from "@/lib/format";
 
 import type { ToolId } from "@clausage/core";

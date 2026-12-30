@@ -1,5 +1,3 @@
-"use client";
-
 import type { ToolId } from "@clausage/core";
 import { useId, useMemo, useState } from "react";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";

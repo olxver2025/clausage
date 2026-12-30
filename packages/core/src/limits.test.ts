@@ -68,6 +68,29 @@ test('an ended reported window waits for the next request', () => {
   assert.equal(codex!.fiveHour!.usedPercent, undefined);
 });
 
+test('weekly-only Codex plans identify the primary seven-day window as weekly', () => {
+  const reset = T0 + 7 * 24 * HOUR;
+  const weekly = (ts: number, usedPercent: number): LimitSnapshot => ({
+    tool: 'codex', timestamp: ts, planType: 'prolite',
+    primary: { windowMinutes: 10080, usedPercent, resetsAt: reset },
+  });
+  const events = [ev('codex', T0 + 10 * MIN, 1000), ev('codex', T0 + 20 * MIN, 1000)];
+  const limits = [weekly(T0 + 11 * MIN, 10), weekly(T0 + 21 * MIN, 20)];
+  const [codex] = limitStatus({ events, limits, now: T0 + HOUR });
+  assert.equal(codex!.weeklyOnly, true);
+  assert.equal(codex!.fiveHour, null);
+  assert.equal(codex!.weekly!.usedPercent, 20);
+  assert.equal(codex!.weekly!.startMs, T0);
+  assert.equal(codex!.weekly!.endMs, reset);
+  assert.equal(codex!.weekly!.source, 'reported');
+  assert.equal(codex!.weeklyCapacity!.tokens, 10_000);
+  assert.equal(estimateCapacity(events, limits, 'primary'), undefined);
+  assert.deepEqual(reportedWindows(limits).get('codex'), []);
+
+  const [afterReset] = limitStatus({ events, limits: [...limits, weekly(T0 + 30 * MIN, 0)], now: T0 + HOUR });
+  assert.deepEqual(afterReset!.resetEvents[0]?.windows, [{ key: 'secondary', label: 'Weekly', before: 20, after: 0 }]);
+});
+
 test('configured limits: active block, rolling and fixed weeks, pace to the limit', () => {
   const events = [ev('claude-code', T0 + 5 * MIN, 50_000_000), ev('claude-code', T0 + 55 * MIN, 50_000_000)];
   const now = T0 + HOUR;

@@ -1,5 +1,3 @@
-"use client";
-
 import { useSyncExternalStore } from "react";
 import { parseSubscriptions, type Subscriptions, type Subscription } from "./subscriptions";
 import type { ToolId } from "@clausage/core";

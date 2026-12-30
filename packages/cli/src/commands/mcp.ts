@@ -14,6 +14,7 @@ import {
   TOOL_IDS,
   buildReport,
   cacheEfficiency,
+  createUsageStore,
   dailySeries,
   dailySpikes,
   dateKey,
@@ -22,7 +23,6 @@ import {
   limitStatus,
   loadLimitConfig,
   loadSyncConfig,
-  loadUsage,
   monthKey,
   resolveTimezone,
   sessionSpikes,
@@ -31,15 +31,14 @@ import {
   weekKey,
   weekKeyFromDate,
   type CostMode,
-  type ParseResult,
   type ReportKind,
   type ToolId,
   type UsageRow,
+  type UsageStore,
 } from '@clausage/core';
 import { parseTool, type CliOptions } from '../args.js';
 
 const SUPPORTED_PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-const PARSE_TTL_MS = 30_000;
 const REPORT_KINDS: ReportKind[] = ['daily', 'weekly', 'monthly', 'session', 'blocks', 'models', 'projects', 'tools'];
 
 type Json = Record<string, unknown>;
@@ -54,7 +53,7 @@ interface ToolDef {
 
 interface Ctx {
   opts: CliOptions;
-  parseCache: Map<ToolId, Promise<ParseResult>>;
+  store: UsageStore;
 }
 
 class InvalidParams extends Error {}
@@ -113,7 +112,7 @@ async function load(ctx: Ctx, args: Json, range?: { since?: number; until?: numb
   if (modeArg && !['auto', 'calculate', 'display'].includes(modeArg)) throw new InvalidParams('mode must be auto, calculate or display');
   const sinceDate = date(args.since, 'since');
   const untilDate = date(args.until, 'until');
-  const data = await loadUsage({
+  const data = await ctx.store.loadUsage({
     tools: toolsArg(args.tools) ?? ctx.opts.tools,
     paths: ctx.opts.paths,
     since: range?.since ?? (sinceDate ? startOfDay(sinceDate, tz) : ctx.opts.since),
@@ -123,7 +122,6 @@ async function load(ctx: Ctx, args: Json, range?: { since?: number; until?: numb
     includeSubagents: ctx.opts.subagents,
     project: str(args.project, 'project') ?? ctx.opts.project,
     timezone: tz,
-    parseCache: ctx.parseCache,
     ...(ctx.opts.local ? {} : { sync: loadSyncConfig() }),
   });
   return { data, tz };
@@ -203,7 +201,11 @@ const TOOLS: ToolDef[] = [
           plan: s.planType ?? null,
           fiveHour: win(s.fiveHour),
           weekly: win(s.weekly),
-          extra: s.extra.map((x) => ({ label: x.label, ...win(x) })),
+          extra: s.extra.map((x) => ({
+            label: x.label,
+            ...win(x),
+            ...(x.shareOfWeekly ? { percentOfWeeklyUsed: round(x.shareOfWeekly.usedPercent, 1), percentOfWeeklyAllowed: round(x.shareOfWeekly.allowancePercent, 1) } : {}),
+          })),
           recentLimitHits: s.hits.slice(0, 5).map((h) => ({ at: new Date(h.timestamp).toISOString(), kind: h.kind ?? null })),
           savedResetsAvailable: s.resets?.availableCount ?? null,
         })),
@@ -342,10 +344,7 @@ export async function handleMessage(msg: Json, ctx: Ctx): Promise<void> {
 }
 
 export async function runMcp(opts: CliOptions): Promise<number> {
-  const ctx: Ctx = { opts, parseCache: new Map() };
-  // Re-read changed logs at most every PARSE_TTL_MS; parsers re-parse only changed files anyway.
-  const timer = setInterval(() => ctx.parseCache.clear(), PARSE_TTL_MS);
-  timer.unref();
+  const ctx: Ctx = { opts, store: createUsageStore({ offload: true }) };
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const pending = new Set<Promise<void>>();
   for await (const line of rl) {
@@ -370,6 +369,6 @@ export async function runMcp(opts: CliOptions): Promise<number> {
     }
   }
   await Promise.all(pending);
-  clearInterval(timer);
+  await ctx.store.close();
   return 0;
 }

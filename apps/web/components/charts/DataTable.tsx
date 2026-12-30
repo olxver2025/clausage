@@ -1,5 +1,3 @@
-"use client";
-
 import { FastModeIcon } from "@/components/icons/FastModeIcon";
 import type { ReactNode } from "react";
 import { Fragment, useMemo, useState } from "react";

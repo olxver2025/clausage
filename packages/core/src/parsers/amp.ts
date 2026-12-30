@@ -30,6 +30,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { LoadOptions, ParseResult, SessionInfo, ToolParser, UsageEvent } from '../types.js';
+import { readIndexedFile } from '../file-index.js';
 import { providerOf } from './model-provider.js';
 import { computeActiveMs, envPaths, exists, homeDir, normalizePath, toEpochMs, walkFiles } from './util.js';
 
@@ -210,7 +211,9 @@ async function load(opts: LoadOptions): Promise<ParseResult> {
       }
       let thread: LiteThread | null;
       try {
-        thread = liteThread(JSON.parse(await readFile(file, 'utf8')), file.replace(/^.*[\\/]/, '').replace(/\.json$/, ''));
+        thread = await readIndexedFile('amp/1', file, async () =>
+          liteThread(JSON.parse(await readFile(file, 'utf8')), file.replace(/^.*[\\/]/, '').replace(/\.json$/, '')),
+        );
       } catch (err) {
         warn(`amp: cannot read ${file}: ${(err as Error).message}`);
         continue;

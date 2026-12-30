@@ -1,5 +1,3 @@
-"use client";
-
 import type { CostMode, ToolId } from "@clausage/core";
 import { Button } from "@ui-sdk/react/button";
 import { DateInput } from "@ui-sdk/react/date-input";
@@ -7,7 +5,7 @@ import { Field, FieldLabel } from "@ui-sdk/react/field";
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
 import { Select, SelectContent, SelectItem, SelectItemIndicator, SelectTrigger, SelectValue } from "@ui-sdk/react/select";
 import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle";
-import { refreshUsage } from "@/app/actions";
+import { refreshUsage } from "@/lib/actions";
 import { COST_MODE_LABELS, COST_MODES, RANGE_LABELS, RANGE_PRESETS, todayIn, type RangePreset } from "@/lib/filters";
 import { ToolIcon } from "@/components/icons/BrandIcon";
 import { TOOL_IDS, TOOL_LABELS, isToolId } from "@/lib/tools";
@@ -148,8 +146,4 @@ export function FilterBar() {
       </Button>
     </div>
   );
-}
-
-export function FilterBarFallback() {
-  return <div aria-hidden="true" className="h-[3.25rem]" />;
 }

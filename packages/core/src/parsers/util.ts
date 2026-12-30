@@ -1,4 +1,4 @@
-import { createReadStream } from 'node:fs';
+import { closeSync, createReadStream, openSync, readSync } from 'node:fs';
 import { open, readFile, readdir, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -108,6 +108,78 @@ export async function readJsonlFile(file: string, map?: (value: unknown) => unkn
   }
   return out;
 }
+
+/**
+ * Synchronously scan an uncompressed JSONL file from byte `from`. For each line, `onLine` gets a
+ * function that parses it, plus the raw bytes (valid only during the call) so a caller can recognise
+ * a bulky record by its first bytes and never decode the rest. Blank and invalid lines are skipped:
+ * `parse()` ends the callback for those.
+ *
+ * Returns the offset to continue from once the file has grown: after the last complete line, or the
+ * end of the file when its unterminated last line is already a whole record. A half-written last
+ * line is left for next time.
+ */
+export function scanLines(file: string, from: number, onLine: (parse: () => unknown, buf: Buffer, start: number, end: number) => void): number {
+  const fd = openSync(file, 'r');
+  try {
+    let buf = Buffer.allocUnsafe(CHUNK_BYTES);
+    let filled = 0; // bytes in buf
+    let consumed = from; // file offset of buf[0]
+    let pos = from;
+    let start = 0;
+    let end = 0;
+    const parse = (): unknown => {
+      const r = parseLine(buf.toString('utf8', start, end));
+      if (!r.ok) throw SKIP_LINE;
+      return r.value;
+    };
+    const emit = (): boolean => {
+      try {
+        onLine(parse, buf, start, end);
+        return true;
+      } catch (err) {
+        if (err !== SKIP_LINE) throw err;
+        return false;
+      }
+    };
+    for (;;) {
+      if (filled === buf.length) {
+        // one line longer than the buffer
+        const bigger = Buffer.allocUnsafe(buf.length * 2);
+        buf.copy(bigger, 0, 0, filled);
+        buf = bigger;
+      }
+      const got = readSync(fd, buf, filled, buf.length - filled, pos);
+      if (got === 0) break;
+      pos += got;
+      let scan = filled;
+      filled += got;
+      start = 0;
+      for (;;) {
+        end = buf.indexOf(10, scan);
+        if (end === -1 || end >= filled) break;
+        if (end > start) emit();
+        start = scan = end + 1;
+      }
+      if (start > 0) {
+        buf.copy(buf, 0, start, filled);
+        filled -= start;
+        consumed += start;
+      }
+    }
+    if (!filled) return consumed;
+    start = 0;
+    end = filled;
+    // Unterminated: only a line that parses is known to be whole, so check before anything is skipped by prefix.
+    if (!parseLine(buf.toString('utf8', 0, filled)).ok) return consumed;
+    emit();
+    return consumed + filled;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const SKIP_LINE = Symbol('invalid line');
 
 /** Run `fn` over `items` with at most `limit` in flight; results keep the input order. */
 export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {

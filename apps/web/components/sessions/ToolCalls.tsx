@@ -1,57 +1,22 @@
-import { mcpServerStats, toolCallStats, type SessionMeta } from "@clausage/core";
 import { ShareBars, type ShareItem } from "@/components/charts/ShareBars";
 import { formatNumber } from "@/lib/format";
-
-type WithToolCalls = Pick<SessionMeta, "toolCalls" | "toolCallsByName">;
-
-export interface ToolCallSummary {
-  /** all calls, named or not */
-  calls: number;
-  /** sessions that made at least one call */
-  sessions: number;
-  /** calls whose tool name is known */
-  named: number;
-}
-
-export function toolCallSummary(sessions: WithToolCalls[]): ToolCallSummary {
-  let calls = 0;
-  let named = 0;
-  let withCalls = 0;
-  for (const s of sessions) {
-    calls += s.toolCalls || 0;
-    if (s.toolCalls > 0) withCalls++;
-    for (const n of Object.values(s.toolCallsByName ?? {})) named += n;
-  }
-  return { calls, sessions: withCalls, named };
-}
-
-/** Cost per tool call: the cost of the sessions that made calls, divided by their calls. */
-export function costPerCall(sessions: Array<WithToolCalls & { costUSD: number }>): number | null {
-  let cost = 0;
-  let calls = 0;
-  for (const s of sessions) {
-    if (!(s.toolCalls > 0)) continue;
-    cost += s.costUSD;
-    calls += s.toolCalls;
-  }
-  return calls > 0 ? cost / calls : null;
-}
+import type { ToolCallData } from "@/server/tool-calls";
 
 /** Bar list of tool calls by tool name (names only, never arguments). */
 export function ToolCallBars({
   title,
-  sessions,
+  data,
   limit,
   showSessions = false,
 }: {
   title: string;
-  sessions: WithToolCalls[];
+  data: ToolCallData;
   limit?: number;
   /** add "in N sessions" under each name (for lists across sessions) */
   showSessions?: boolean;
 }) {
-  const { calls, named } = toolCallSummary(sessions);
-  const items: ShareItem[] = toolCallStats(sessions).map((s) => ({
+  const { calls, named } = data;
+  const items: ShareItem[] = data.tools.map((s) => ({
     key: s.name,
     label: <span title={s.name}>{s.name}</span>,
     text: s.name,
@@ -70,8 +35,7 @@ export function ToolCallBars({
 }
 
 /** One line per MCP server (tool names `mcp__<server>__<tool>`), or nothing when there are none. */
-export function McpServerLine({ sessions }: { sessions: WithToolCalls[] }) {
-  const servers = mcpServerStats(sessions);
+export function McpServerLine({ servers }: Pick<ToolCallData, "servers">) {
   if (!servers.length) return null;
   return (
     <p className="mt-3 text-xs text-fg-3">

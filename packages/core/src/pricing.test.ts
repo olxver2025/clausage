@@ -73,6 +73,45 @@ test('aliases and family fallbacks', () => {
   assert.ok(table.lookup('opus'));
 });
 
+test('gemini 4 model family: pricing, effort suffixes, and family fallback', () => {
+  assert.equal(normalizeModelName('gemini-4-neon-medium'), 'gemini-4-neon');
+  assert.equal(normalizeModelName('gemini-4-carbon-high'), 'gemini-4-carbon');
+  assert.equal(normalizeModelName('gemini-4-hydrogen-low'), 'gemini-4-hydrogen');
+  assert.equal(normalizeModelName('gemini-4.0-argon-minimal'), 'gemini-4-argon');
+  assert.equal(normalizeModelName('google/gemini-4-neon-max'), 'gemini-4-neon');
+
+  const neon = table.resolve('gemini-4-neon-medium', 'antigravity')!;
+  assert.equal(neon.pricing.key, 'gemini/gemini-4-neon');
+  assert.equal(neon.match, 'prefixed');
+  close(neon.pricing.input, 3 * M);
+  close(neon.pricing.output, 15 * M);
+  close(neon.pricing.cacheRead!, 0.15 * M);
+
+  const hydrogen = table.lookup('gemini-4-hydrogen', 'antigravity')!;
+  close(hydrogen.input, 1.5 * M);
+  close(hydrogen.output, 7.5 * M);
+  close(hydrogen.cacheRead!, 0.075 * M);
+
+  const argon = table.lookup('gemini-4-argon', 'antigravity')!;
+  close(argon.input, 4 * M);
+  close(argon.output, 20 * M);
+  close(argon.cacheRead!, 0.2 * M);
+
+  const carbon = table.lookup('gemini-4-carbon', 'antigravity')!;
+  close(carbon.input, 4 * M);
+  close(carbon.output, 20 * M);
+  close(carbon.cacheRead!, 0.2 * M);
+
+  // Versioned and future Gemini 4 family fallbacks
+  const vNeon = table.resolve('gemini-4.1-neon', 'antigravity')!;
+  assert.equal(vNeon.pricing.key, 'gemini/gemini-4-neon');
+  assert.equal(vNeon.match, 'family');
+
+  const unknownG4 = table.resolve('gemini-4-helium', 'antigravity')!;
+  assert.equal(unknownG4.pricing.key, 'gemini/gemini-4-neon');
+  assert.equal(unknownG4.match, 'family');
+});
+
 test('tier parsing from field names', () => {
   const p = toModelPricing('m', {
     input_cost_per_token: 1, output_cost_per_token: 2,

@@ -35,7 +35,8 @@ import { join } from 'node:path';
 import type { LoadOptions, ParseResult, SessionInfo, ToolParser, UsageEvent } from '../types.js';
 import { providerOf } from './model-provider.js';
 import { getSqlite, openReadOnly, tableColumns, type SqliteDb } from './sqlite-util.js';
-import { computeActiveMs, envPaths, homeDir, mapLimit, normalizePath, readJsonlFile, toEpochMs } from './util.js';
+import { readJsonlIndexed } from '../file-index.js';
+import { computeActiveMs, envPaths, homeDir, mapLimit, normalizePath, toEpochMs } from './util.js';
 
 const TOOL = 'copilot' as const;
 /** 1 AI credit = $0.01; nano-AIU = 1e-9 AIU. */
@@ -275,7 +276,7 @@ function readStore(
 }
 
 async function readEventLog(file: string, dirName: string, sessions: Map<string, SessionAcc>): Promise<void> {
-  const lines = (await readJsonlFile(file, liteEvent)) as LiteEvent[];
+  const lines = await readJsonlIndexed('copilot/1', file, liteEvent);
   const start = lines.find((l) => l.kind === 'start') as Extract<LiteEvent, { kind: 'start' }> | undefined;
   const a = acc(sessions, start?.sessionId ?? dirName);
   if (start?.parentId) a.parentId ??= start.parentId;

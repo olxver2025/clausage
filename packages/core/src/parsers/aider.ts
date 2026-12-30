@@ -27,7 +27,8 @@
 import { stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { LoadOptions, ParseResult, SessionInfo, ToolParser, UsageEvent } from '../types.js';
-import { computeActiveMs, envPaths, homeDir, normalizePath, readJsonlFile, walkFiles } from './util.js';
+import { readJsonlIndexed } from '../file-index.js';
+import { computeActiveMs, envPaths, homeDir, normalizePath, walkFiles } from './util.js';
 
 const TOOL = 'aider' as const;
 
@@ -111,7 +112,7 @@ async function load(opts: LoadOptions): Promise<ParseResult> {
       }
       let lines: LiteLine[];
       try {
-        lines = (await readJsonlFile(file, liteLine)) as LiteLine[];
+        lines = await readJsonlIndexed('aider/1', file, liteLine);
       } catch (err) {
         warn(`aider: cannot read ${file}: ${(err as Error).message}`);
         continue;

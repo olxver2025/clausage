@@ -1,9 +1,9 @@
 import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { nav, nextNavigationMock } from "@/test/next-navigation";
+import { nav, routerMock } from "@/test/router";
 
-vi.mock("next/navigation", () => nextNavigationMock);
-vi.mock("@/app/actions", () => ({ refreshUsage: vi.fn(async () => {}) }));
+vi.mock("@/client/router", () => routerMock);
+vi.mock("@/lib/actions", () => ({ refreshUsage: vi.fn(async () => {}) }));
 
 const { AgentBridge, filterPatchFromInput, getAgent } = await import("./AgentBridge");
 const { FilterBar } = await import("./FilterBar");
@@ -93,6 +93,6 @@ test("get_usage_report fetches /api/usage with the current filters", async () =>
 
 test("filterPatchFromInput ignores unknown values and dates imply custom", () => {
   expect(filterPatchFromInput({ range: "5y", mode: "free", since: "2026-01-01" })).toEqual({ range: "custom", since: "2026-01-01" });
-  expect(filterPatchFromInput({ tools: [] })).toEqual({ tools: ["claude-code", "codex", "grok", "opencode", "hermes", "openclaw", "pi", "gemini", "amp", "qwen", "copilot", "aider"] });
+  expect(filterPatchFromInput({ tools: [] })).toEqual({ tools: ["claude-code", "codex", "grok", "opencode", "hermes", "openclaw", "pi", "gemini", "amp", "qwen", "copilot", "aider", "antigravity"] });
   expect(filterPatchFromInput({ project: "" })).toEqual({ project: null });
 });

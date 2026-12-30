@@ -12,8 +12,8 @@
  * Regenerate the snapshot with `node packages/core/scripts/update-pricing-snapshot.mjs`.
  */
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { cacheDir } from './paths.js';
 import { fastDeployment, usageSpeed } from './speed.js';
 import snapshot from './pricing-snapshot.json' with { type: 'json' };
 import type { CostMode, DailyAggregate, ModelPricing, ToolId, UsageEvent } from './types.js';
@@ -220,6 +220,7 @@ const TOOL_KEY_PREFIXES: Record<ToolId, string[]> = {
   qwen: ['', 'dashscope/'],
   copilot: [],
   aider: [],
+  antigravity: ['gemini/', 'vertex_ai/', ''],
 };
 
 /** Every prefix tried as a last resort, in order. */
@@ -257,6 +258,10 @@ export function normalizeModelName(model: string): string {
   m = m.replace(/-v\d+:\d+$/, ''); // bedrock -v1:0
   m = m.replace(/@.*$/, ''); // vertex claude-opus-4-6@default / @20250514
   m = m.replace(/-build$/, '');
+  if (/^gemini-4(?:[.-]\d+)?-/.test(m)) {
+    m = m.replace(/^gemini-4\.0-/, 'gemini-4-');
+    m = m.replace(/-(?:minimal|low|medium|high|max)$/, '');
+  }
   return m;
 }
 
@@ -279,6 +284,19 @@ function claudeFamily(m: string): { family: string; version: number[] } | null {
   return { family: r[1], version };
 }
 
+const GEMINI_4_TIERS = new Set(['hydrogen', 'neon', 'argon', 'carbon']);
+
+function gemini4Family(m: string): { tier?: string; version: number[] } | null {
+  const r = /^gemini-(4(?:[.-]\d+)*)(?:-([a-z][a-z0-9]*))?/.exec(m);
+  if (!r) return null;
+  const version = r[1]!
+    .split(/[-.]/)
+    .filter((s) => /^\d{1,2}$/.test(s))
+    .map(Number);
+  const tier = r[2] && GEMINI_4_TIERS.has(r[2]) ? r[2] : undefined;
+  return { tier, version };
+}
+
 function cmpVersion(a: number[], b: number[]): number {
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     const d = (a[i] ?? 0) - (b[i] ?? 0);
@@ -291,17 +309,12 @@ function cmpVersion(a: number[], b: number[]): number {
 // PricingTable
 // ---------------------------------------------------------------------------------------------
 
-export interface PricingSnapshot {
-  raw: RawPriceTable;
-  source: PricingSource;
-  fetchedAt?: string;
-}
-
 export class PricingTable {
   readonly source: PricingSource;
   /** ISO time the data was fetched (live/cache), if known */
   readonly fetchedAt?: string;
-  private readonly entries = new Map<string, ModelPricing>();
+  /** by lowercase key; converted from the raw entry on first use (a report needs a handful of thousands) */
+  private readonly entries = new Map<string, ModelPricing | null | string>();
   private readonly memo = new Map<string, PriceResolution | null>();
   private readonly raw: RawPriceTable;
 
@@ -309,27 +322,23 @@ export class PricingTable {
     this.raw = raw;
     this.source = source;
     this.fetchedAt = fetchedAt;
-    for (const [key, e] of Object.entries(raw)) {
-      const p = toModelPricing(key, e);
-      if (p) this.entries.set(key.toLowerCase(), p);
+    for (const key of Object.keys(raw)) {
+      const lower = key.toLowerCase();
+      // keys that differ only in case: the last one with a usable price wins
+      if (this.entries.has(lower) && !toModelPricing(key, raw[key]!)) continue;
+      this.entries.set(lower, key);
     }
   }
 
+  /** priced models */
   get size(): number {
-    return this.entries.size;
-  }
-
-  /** Plain data that rebuilds this table with PricingTable.fromSnapshot (e.g. across a worker boundary). */
-  toSnapshot(): PricingSnapshot {
-    return { raw: this.raw, source: this.source, fetchedAt: this.fetchedAt };
-  }
-
-  static fromSnapshot(s: PricingSnapshot): PricingTable {
-    return new PricingTable(s.raw, s.source, s.fetchedAt);
+    let n = 0;
+    for (const key of this.entries.keys()) if (this.get(key)) n++;
+    return n;
   }
 
   has(key: string): boolean {
-    return this.entries.has(key.toLowerCase());
+    return this.get(key) !== undefined;
   }
 
   /** Price for a model, or null. `at` (epoch ms) selects time-dependent aliases such as codex-auto-review. */
@@ -339,7 +348,7 @@ export class PricingTable {
 
   /** Like lookup() but also says how the match was made (for fallback warnings). */
   resolve(model: string, tool?: ToolId, provider?: string, at?: number): PriceResolution | null {
-    const norm = normalizeModelName(model ?? '');
+    const norm = this.normalized(model ?? '');
     const aliasFn = ALIASES[norm];
     const atKey = aliasFn && at !== undefined ? String(aliasFn(at)) : '';
     const memoKey = `${tool ?? ''}|${provider ?? ''}|${model}|${atKey}`;
@@ -349,8 +358,18 @@ export class PricingTable {
     return r;
   }
 
+  private readonly names = new Map<string, string>();
+  private normalized(model: string): string {
+    let norm = this.names.get(model);
+    if (norm === undefined) this.names.set(model, (norm = normalizeModelName(model)));
+    return norm;
+  }
+
   private get(key: string): ModelPricing | undefined {
-    return this.entries.get(key.toLowerCase());
+    const lower = key.toLowerCase();
+    let p = this.entries.get(lower);
+    if (typeof p === 'string') this.entries.set(lower, (p = toModelPricing(p, this.raw[p]!) ?? null));
+    return p ?? undefined;
   }
 
   private prefixesFor(tool?: ToolId, provider?: string): string[] {
@@ -443,6 +462,14 @@ export class PricingTable {
       const hit = this.latestClaude(fam.family, fam.version.length ? fam.version : undefined);
       if (hit) return { pricing: hit, match: 'family' };
     }
+
+    // Gemini 4 family fallback: match elemental tier (hydrogen/neon/argon/carbon) at closest
+    // known version <= requested, else default to gemini-4-neon (balanced mid-tier).
+    const g4 = gemini4Family(undated);
+    if (g4) {
+      const hit = this.latestGemini4(g4.tier, g4.version, prefixes);
+      if (hit) return { pricing: hit, match: 'family' };
+    }
     return null;
   }
 
@@ -450,14 +477,31 @@ export class PricingTable {
     let best: { v: number[]; p: ModelPricing } | undefined;
     let bestBelow: { v: number[]; p: ModelPricing } | undefined;
     const re = new RegExp(`^claude-${family}-(\\d{1,2}(?:-\\d{1,2})*)$`);
-    for (const [key, p] of this.entries) {
+    for (const key of this.entries.keys()) {
       const m = re.exec(key);
-      if (!m) continue;
+      const p = m && this.get(key);
+      if (!m || !p) continue;
       const v = m[1].split('-').map(Number);
       if (!best || cmpVersion(v, best.v) > 0) best = { v, p };
       if (notAbove && cmpVersion(v, notAbove) <= 0 && (!bestBelow || cmpVersion(v, bestBelow.v) > 0)) bestBelow = { v, p };
     }
     return (bestBelow ?? best)?.p;
+  }
+
+  private latestGemini4(tier: string | undefined, notAbove: number[], prefixes: string[]): ModelPricing | undefined {
+    const targetTier = tier ?? 'neon';
+    let best: { v: number[]; p: ModelPricing } | undefined;
+    let bestBelow: { v: number[]; p: ModelPricing } | undefined;
+    const re = new RegExp(`^(?:gemini/|vertex_ai/)?gemini-(4(?:[.-]\\d+)*)-${targetTier}$`);
+    for (const key of this.entries.keys()) {
+      const m = re.exec(key);
+      const p = m && this.get(key);
+      if (!m || !p) continue;
+      const v = m[1]!.split(/[-.]/).map(Number);
+      if (!best || cmpVersion(v, best.v) > 0) best = { v, p };
+      if (cmpVersion(v, notAbove) <= 0 && (!bestBelow || cmpVersion(v, bestBelow.v) > 0)) bestBelow = { v, p };
+    }
+    return (bestBelow ?? best)?.p ?? this.tryName(`gemini-4-${targetTier}`, prefixes);
   }
 }
 
@@ -483,10 +527,7 @@ interface CacheFile {
   models: RawPriceTable;
 }
 
-export function defaultPricingCacheDir(): string {
-  const xdg = process.env.XDG_CACHE_HOME;
-  return join(xdg && xdg.trim() ? xdg : join(homedir(), '.cache'), 'clausage');
-}
+export const defaultPricingCacheDir = cacheDir;
 
 export function embeddedSnapshot(): RawPriceTable {
   return snapshot as unknown as RawPriceTable;
@@ -651,49 +692,46 @@ const hasRecorded = (e: UsageEvent): e is UsageEvent & { recordedCostUSD: number
   typeof e.recordedCostUSD === 'number' && Number.isFinite(e.recordedCostUSD);
 
 /**
+ * Fill costUSD / costUnknown on one event. Returns a warning when its price is missing or approximate.
+ */
+export function costEvent(e: UsageEvent, table: PricingTable, mode: CostMode): string | undefined {
+  const recorded = hasRecorded(e) ? e.recordedCostUSD : undefined;
+  e.costUnknown = false;
+  if (mode === 'display' || (mode === 'auto' && recorded !== undefined)) {
+    e.costUSD = recorded ?? 0;
+    return undefined;
+  }
+  const r = table.resolve(e.model, e.tool, e.provider, e.timestamp);
+  const price = r && usagePricing(r.pricing, e.model, e.speed);
+  if (r && price) {
+    e.costUSD = costForTokens(e, price, { applyTiers: e.tool !== 'grok' });
+    return r.match === 'alias' || r.match === 'family' || r.match === 'shortened'
+      ? `No exact price for ${e.model || '(unknown model)'} (${e.tool}); priced as ${r.pricing.key}`
+      : undefined;
+  }
+  if (recorded !== undefined) {
+    e.costUSD = recorded;
+    return undefined;
+  }
+  e.costUSD = 0;
+  e.costUnknown = true;
+  const speed = usageSpeed(e.model, e.speed);
+  return `No price for model ${e.model || '(unknown model)'} (${e.tool}${speed ? ', ' + speed : ''}); cost counted as $0`;
+}
+
+/**
  * Fill costUSD / costUnknown on every event.
  * - auto: recordedCostUSD when present, else calculated
  * - calculate: always calculated; falls back to recordedCostUSD when no price is known
  * - display: recordedCostUSD only, 0 when absent
  * Warns once per unpriced model and once per model priced through an alias / approximation.
  */
-export function applyCosts(
-  events: UsageEvent[],
-  table: PricingTable,
-  mode: CostMode,
-  warn?: (m: string) => void,
-): void {
+export function applyCosts(events: readonly UsageEvent[], table: PricingTable, mode: CostMode, warn?: (m: string) => void): void {
   const warned = new Set<string>();
-  const once = (key: string, msg: string) => {
-    if (warn && !warned.has(key)) {
-      warned.add(key);
-      warn(msg);
-    }
-  };
-
   for (const e of events) {
-    const recorded = hasRecorded(e) ? e.recordedCostUSD : undefined;
-    if (mode === 'display' || (mode === 'auto' && recorded !== undefined)) {
-      e.costUSD = recorded ?? 0;
-      e.costUnknown = false;
-      continue;
-    }
-    const r = table.resolve(e.model, e.tool, e.provider, e.timestamp);
-    const price = r && usagePricing(r.pricing, e.model, e.speed);
-    if (r && price) {
-      e.costUSD = costForTokens(e, price, { applyTiers: e.tool !== 'grok' });
-      e.costUnknown = false;
-      if (r.match === 'alias' || r.match === 'family' || r.match === 'shortened') {
-        once(`fb|${e.tool}|${e.model}|${r.pricing.key}`, `No exact price for ${e.model || '(unknown model)'} (${e.tool}); priced as ${r.pricing.key}`);
-      }
-    } else if (recorded !== undefined) {
-      e.costUSD = recorded;
-      e.costUnknown = false;
-    } else {
-      e.costUSD = 0;
-      e.costUnknown = true;
-      const mode = usageSpeed(e.model, e.speed);
-      once(`nf|${e.tool}|${e.model}|${mode ?? ''}`, `No price for model ${e.model || '(unknown model)'} (${e.tool}${mode ? ', ' + mode : ''}); cost counted as $0`);
-    }
+    const message = costEvent(e, table, mode);
+    if (message === undefined || warned.has(message)) continue;
+    warned.add(message);
+    warn?.(message);
   }
 }

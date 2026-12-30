@@ -1,8 +1,6 @@
-"use client";
-
-import Link from "next/link";
+import { Link } from "@/client/router";
 import { useEffect, useRef, useState, useTransition } from "react";
-import { refreshUsage } from "@/app/actions";
+import { refreshUsage } from "@/lib/actions";
 import { LIVE_INTERVAL_LABELS, setLiveStatus, useLiveStatus, useSettings } from "@/lib/settings";
 
 /**

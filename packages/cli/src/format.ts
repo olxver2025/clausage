@@ -180,6 +180,7 @@ export const TOOL_SHORT: Record<ToolId, string> = {
   qwen: 'qwen',
   copilot: 'copilot',
   aider: 'aider',
+  antigravity: 'antigravity',
 };
 
 const TOOL_COLOR: Record<ToolId, (s: string) => string> = {
@@ -195,6 +196,7 @@ const TOOL_COLOR: Record<ToolId, (s: string) => string> = {
   qwen: (s) => c.magenta(s),
   copilot: (s) => c.green(s),
   aider: (s) => c.yellow(s),
+  antigravity: (s) => c.cyan(s),
 };
 
 export function toolName(t: ToolId): string {

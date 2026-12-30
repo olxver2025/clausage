@@ -14,6 +14,7 @@ export const TOOL_BRANDS: Partial<Record<ToolId, BrandId>> = {
   amp: "amp",
   qwen: "qwen",
   copilot: "githubcopilot",
+  antigravity: "gemini",
 };
 
 export type OrgId =

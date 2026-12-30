@@ -29,7 +29,8 @@
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { LoadOptions, ParseResult, SessionInfo, ToolParser, UsageEvent } from '../types.js';
-import { computeActiveMs, envPaths, exists, homeDir, mapLimit, normalizePath, readJsonlFile, toEpochMs, walkFiles } from './util.js';
+import { readJsonlIndexed } from '../file-index.js';
+import { computeActiveMs, envPaths, exists, homeDir, mapLimit, normalizePath, toEpochMs, walkFiles } from './util.js';
 
 const TOOL = 'qwen' as const;
 
@@ -154,7 +155,7 @@ async function load(opts: LoadOptions): Promise<ParseResult> {
         if (st && st.mtimeMs < opts.since) return null;
       }
       try {
-        return (await readJsonlFile(file, liteRecord)) as LiteRecord[];
+        return await readJsonlIndexed('qwen/1', file, liteRecord);
       } catch (err) {
         warn(`qwen: cannot read ${file}: ${(err as Error).message}`);
         return null;

@@ -14,6 +14,7 @@ import { runSync } from './commands/sync.js';
 import { runStatusline } from './commands/statusline.js';
 import { runExport } from './commands/export.js';
 import { runMcp } from './commands/mcp.js';
+import { runAutostart } from './commands/autostart.js';
 
 function version(): string {
   try {
@@ -46,12 +47,13 @@ Commands:
   statusline         One-line limits and spend for Claude Code's status line, tmux or a prompt
   export             Every usage event as CSV (default), TSV, JSON Lines or JSON
   mcp                Run an MCP server on stdio (usage, limits, spend, cache, spikes)
+  autostart          Start the next 5-hour window as soon as the last one resets
 
 Options:
   -s, --since <date>        Start date, YYYYMMDD or YYYY-MM-DD (inclusive)
   -u, --until <date>        End date (inclusive)
   -t, --tool <list>         claude,codex,grok,opencode,hermes,openclaw,pi,gemini,amp,qwen,
-                            copilot,aider; repeatable
+                            copilot,aider,antigravity; repeatable
       --local               Only this computer (ignore other computers in the sync folder)
   -j, --json                Print the report as JSON
   -f, --format <fmt>        table (default), json, csv, tsv or jsonl
@@ -106,12 +108,14 @@ Usage: clausage pricing <model> [<model>...] [--tool <tool>] [--offline] [--json
 Shows the LiteLLM key the model resolves to and its prices per 1M tokens.
 `,
   web: `
-Usage: clausage web [--port <n>]
+Usage: clausage web [--port <n>] [--host <address>]
 
-Starts the Next.js dashboard from apps/web in development mode when the CLI runs from a
-clone of the repository, and prints its URL. Ctrl+C stops it.
+Starts the dashboard from apps/web when the CLI runs from a clone of the repository, and prints
+its URL. It is built on first use and after an update. Ctrl+C stops it.
 
   -P, --port <n>          Port to listen on (default 3456)
+  --host <address>        Also accept other computers, e.g. 0.0.0.0. By default only this computer
+                          can open the dashboard; it has no password
 `,
   sync: `
 Usage: clausage sync [--folder <dir|off>] [--name <name>] [--json]
@@ -126,6 +130,24 @@ group sessions and projects by computer. Running it also refreshes this computer
 
   --folder <dir>          Set the shared folder ("off" turns sync off)
   --name <name>           Rename this computer (default: its host name)
+`,
+  autostart: `
+Usage: clausage autostart [on|off|run|watch] [-t claude,codex]
+
+A 5-hour window only starts with a request, so the time between a reset and your next request is
+lost. With auto-start on, clausage sends one short message through the tool's own CLI as soon as
+a window resets, so the next window starts right away:
+  Claude Code   claude -p "<message>" --model haiku --tools "" --strict-mcp-config
+  Codex         codex exec --skip-git-repo-check --sandbox read-only "<message>"
+Both run in ~/.cache/clausage/autostart. The web dashboard checks while it runs; otherwise use
+"watch", or "run" from cron / launchd every few minutes.
+
+  (none)                  Show the setting and the next start per tool
+  on | off                Turn auto-start on or off (-t picks tools; default Claude Code and Codex)
+  run                     Check once and start the windows that are due
+  watch                   Keep checking until Ctrl+C
+  -t, --tool <list>       claude, codex
+  -j, --json              Print as JSON
 `,
   statusline: `
 Usage: clausage statusline [options]
@@ -229,6 +251,8 @@ async function main(): Promise<number> {
       return runExport(opts);
     case 'mcp':
       return runMcp(opts);
+    case 'autostart':
+      return runAutostart(opts);
     case 'help':
       process.stdout.write(GLOBAL_HELP + '\n');
       break;

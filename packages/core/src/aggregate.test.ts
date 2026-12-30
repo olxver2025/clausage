@@ -322,3 +322,15 @@ test('model breakdowns keep Fast, Ultrafast, confirmed standard and unreported u
     { fast: 2, ultrafast: 1, standard: 1, unreported: 1 });
   assert.equal(report.totals.costUSD, 2.5);
 });
+
+test('dateKey agrees with Intl around midnights and clock changes', () => {
+  for (const tz of ['UTC', 'Europe/Paris', 'America/New_York', 'Asia/Kathmandu', 'Australia/Lord_Howe', 'America/St_Johns', 'Pacific/Apia']) {
+    const f = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
+    // hours either side of every day of a few weeks with clock changes, plus the odd ones out
+    for (const start of [Date.UTC(2026, 2, 5), Date.UTC(2026, 9, 24), Date.UTC(2010, 10, 6), Date.UTC(2011, 11, 29)]) {
+      for (let ts = start; ts < start + 10 * 86_400_000; ts += 7 * 60_000 + 13) {
+        assert.equal(dateKey(ts, tz), f.format(ts), `${tz} ${new Date(ts).toISOString()}`);
+      }
+    }
+  }
+});

@@ -125,8 +125,3 @@ export function activityHeatmap(events: UsageEvent[], timeZone: string): Heatmap
   for (const row of tokens) for (const v of row) if (v > max) max = v;
   return { tokens, events: counts, max, total };
 }
-
-// Only call after connection() (getFilters and getUsage do), so this is the request time.
-export function requestTime(): number {
-  return Date.now();
-}

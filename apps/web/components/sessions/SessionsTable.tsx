@@ -1,9 +1,7 @@
-"use client";
 import { dtf } from "@/lib/format";
 
 import type { ToolId } from "@clausage/core";
-import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { Link, router, useSearchParams } from "@/client/router";
 import { useDeferredValue, useMemo, useState, type ReactNode } from "react";
 import { Input, InputClear, InputGroup } from "@ui-sdk/react/input";
 import {
@@ -18,11 +16,10 @@ import {
 import { ToolDot } from "@/components/charts/Legend";
 import { formatCost, formatDateTime, formatDuration, formatNumber, formatTokens } from "@/lib/format";
 import { TOOL_LABELS, TOOL_SHORT_LABELS } from "@/lib/tools";
-import { baseName, shortId } from "./links";
+import { baseName, sessionHref, shortId } from "./links";
 import "./sessions.css";
 
 export interface SessionListRow {
-  id: string;
   tool: ToolId;
   sessionId: string;
   title: string | null;
@@ -37,8 +34,7 @@ export interface SessionListRow {
   models: string[];
   totalTokens: number;
   costUSD: number;
-  costUnknown: boolean;
-  href: string;
+  costUnknown?: boolean;
   /** computer the session ran on, when sync is set up */
   machine?: string;
 }
@@ -51,7 +47,7 @@ interface Column {
   numeric?: boolean;
   hide?: string;
   value: (r: SessionListRow) => string | number;
-  cell: (r: SessionListRow, tz: string) => ReactNode;
+  cell: (r: SessionListRow, tz: string, query: string) => ReactNode;
 }
 
 const PAGE_SIZE = 25;
@@ -73,13 +69,13 @@ const COLUMNS: Column[] = [
     key: "title",
     header: "Session",
     value: (r) => r.title ?? r.sessionId,
-    cell: (r) => (
+    cell: (r, _tz, query) => (
       <span className="flex min-w-0 items-center gap-1.5">
         <span className="@5xl:hidden">
           <ToolDot tool={r.tool} />
           <span className="sr-only">{TOOL_LABELS[r.tool]}: </span>
         </span>
-        <Link href={r.href} className="session-link block max-w-[12rem] truncate sm:max-w-[18rem] 2xl:max-w-[24rem]" title={r.title ?? r.sessionId}>
+        <Link href={sessionHref(r.tool, r.sessionId, query)} className="session-link block max-w-[12rem] truncate sm:max-w-[18rem] 2xl:max-w-[24rem]" title={r.title ?? r.sessionId}>
           {r.title ?? <span className="tabular">{shortId(r.sessionId)}</span>}
         </Link>
       </span>
@@ -181,16 +177,8 @@ function matches(r: SessionListRow, needle: string): boolean {
   );
 }
 
-function replaceUrl(patch: Record<string, string | null>) {
-  const url = new URL(window.location.href);
-  for (const [k, v] of Object.entries(patch)) {
-    if (v === null || v === "") url.searchParams.delete(k);
-    else url.searchParams.set(k, v);
-  }
-  window.history.replaceState(window.history.state, "", url);
-}
-
-export function SessionsTable({ rows, timeZone }: { rows: SessionListRow[]; timeZone: string }) {
+/** `linkQuery` is the filter query ('' or '?…') that links to sessions keep. */
+export function SessionsTable({ rows, timeZone, linkQuery }: { rows: SessionListRow[]; timeZone: string; linkQuery: string }) {
   const params = useSearchParams();
   const [query, setQuery] = useState(() => params.get("q") ?? "");
   const [page, setPage] = useState(() => Math.max(1, Number(params.get("page")) || 1));
@@ -220,7 +208,7 @@ export function SessionsTable({ rows, timeZone }: { rows: SessionListRow[]; time
 
   const changePage = (next: number) => {
     setPage(next);
-    replaceUrl({ page: next > 1 ? String(next) : null });
+    router.setLocalParams({ page: next > 1 ? String(next) : null });
   };
 
   const toggleSort = (col: Column) => {
@@ -240,7 +228,7 @@ export function SessionsTable({ rows, timeZone }: { rows: SessionListRow[]; time
             onValueChange={(value) => {
               setQuery(value);
               setPage(1);
-              replaceUrl({ q: value || null, page: null });
+              router.setLocalParams({ q: value || null, page: null });
             }}
           />
           <InputClear aria-label="Clear search">
@@ -288,10 +276,10 @@ export function SessionsTable({ rows, timeZone }: { rows: SessionListRow[]; time
               </tr>
             ) : (
               visible.map((r) => (
-                <tr key={r.id} className="border-t border-line first:border-t-0 hover:bg-surface-hover">
+                <tr key={`${r.tool}:${r.sessionId}`} className="border-t border-line first:border-t-0 hover:bg-surface-hover">
                   {COLUMNS.map((col) => (
                     <td key={col.key} className={`px-2 py-1.5 sm:px-3 ${col.numeric ? "tabular text-end" : "text-start"} ${col.hide ?? ""}`}>
-                      {col.cell(r, timeZone)}
+                      {col.cell(r, timeZone, linkQuery)}
                     </td>
                   ))}
                 </tr>

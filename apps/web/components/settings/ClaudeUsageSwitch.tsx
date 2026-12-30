@@ -1,8 +1,6 @@
-"use client";
-
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import { useState, useTransition } from "react";
-import { setClaudeUsage, type ActionResult } from "@/app/actions";
+import { setClaudeUsage, type ActionResult } from "@/lib/actions";
 import { ToolIcon } from "@/components/icons/BrandIcon";
 
 export function ClaudeUsageSwitch({ enabled }: { enabled: boolean }) {

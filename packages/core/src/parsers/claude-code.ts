@@ -11,10 +11,13 @@
  * summary, agent-name, desktop metadata title) and tool_use block names are the only strings
  * extracted; tool inputs and results are never read.
  */
+import { statSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { readClaudeUsageHistory } from '../claude-usage.js';
+import { claudeUsageHistoryFile, readClaudeUsageHistory } from '../claude-usage.js';
+import { decodeEvents, encodeEvents, type EventColumns } from '../event-codec.js';
+import { readIndexed, type IndexedReader } from '../file-index.js';
 import type {
   DailyAggregate,
   LoadOptions,
@@ -22,7 +25,7 @@ import type {
   SessionInfo,
   ToolParser,
   UsageEvent, LimitHit } from '../types.js';
-import { countToolCall, mapLimit, readJsonlFile, toolCallName, toolCallsRecord } from './util.js';
+import { countToolCall, scanLines, toolCallName, toolCallsRecord } from './util.js';
 
 const TOOL = 'claude-code' as const;
 const IDLE_MS = 5 * 60 * 1000;
@@ -184,137 +187,136 @@ function isUserPrompt(rec: Record<string, unknown>): boolean {
 interface ParseCtx {
   seenRequests: Set<string>;
   seenToolUses: Set<string>;
-  seenLines: Set<string>;
+  seenLines: Set<number>;
   events: UsageEvent[];
 }
 
-/** Per-line metadata kept so that cross-file dedupe can run after files are ordered chronologically. */
-interface LineItem {
-  uuid?: string;
-  ts?: number;
-  /** 0 = not a prompt, 1 = prompt (turn only, sidechain), 2 = prompt that also counts as a user message */
-  prompt: 0 | 1 | 2;
-}
-
+/**
+ * One transcript reduced to what a load needs, before the cross-file dedupe (which can only run once
+ * all files are ordered chronologically). Duplicates within the file are already gone. Everything
+ * here only ever grows as lines are appended, so a stored value can be continued.
+ */
 interface ParsedFile {
-  file: string;
-  st: FileState;
-  /** every usage line, including in-file duplicates; `dedupeKey` undefined when ids are missing */
-  events: Array<{ ev: UsageEvent; dedupeKey?: string }>;
-  /** tool_use blocks: id (for dedupe) and tool name only */
-  toolUses: Array<{ id?: string; name?: string }>;
-  lines: LineItem[];
+  recordSessionId?: string;
+  project: string;
+  version?: string;
+  title?: string;
+  agentName?: string;
+  /** JSONL lines so far (names events without ids) */
+  lineNo: number;
   firstTs: number;
   lastTs: number;
   /** file creation time (0 if unknown); breaks ties between an original and its fork, which share firstTs */
   birthMs: number;
+  /** usage lines; `sessionId`, `rootSessionId` and an unknown `project` are filled in when the file is applied */
+  events: UsageEvent[];
+  /** tool_use blocks: id (for dedupe) and tool name only */
+  toolUses: Array<{ id?: string; name?: string }>;
+  /** lines with a timestamp or a prompt: uuid hash (0 = no uuid), timestamp (NaN = none), and prompt kind */
+  lineIds: number[];
+  lineTs: number[];
+  /** 0 = not a prompt, 1 = prompt (turn only, sidechain), 2 = prompt that also counts as a user message */
+  linePrompts: number[];
   /** usage-limit refusals: API-error entries flagged as rate limits */
   limitHits: Array<{ uuid?: string; ts: number; resetsAt?: number }>;
 }
 
-// Parsed transcripts, reused while the file's size and mtime are unchanged. Finished sessions never
-// change, so a repeat load (long-running hosts such as the dashboard) only re-reads live files.
-const fileCache = new Map<string, { size: number; mtimeMs: number; projectsDir: string; parsed: ParsedFile | null }>();
-
-/** A copy that a load can mutate (session state, event attribution, costs) without touching the cache. */
-function cloneParsed(pf: ParsedFile | null): ParsedFile | null {
-  if (!pf) return null;
-  return {
-    ...pf,
-    st: { ...pf.st, timestamps: [], models: new Set(), toolNames: new Map() },
-    events: pf.events.map(({ ev, dedupeKey }) => ({ ev: { ...ev }, dedupeKey })),
-  };
-}
-
-async function parseFileCached(file: string, projectsDir: string): Promise<ParsedFile | null> {
-  const info = await stat(file);
-  const hit = fileCache.get(file);
-  if (hit && hit.size === info.size && hit.mtimeMs === info.mtimeMs && hit.projectsDir === projectsDir) {
-    return cloneParsed(hit.parsed);
+/** 53-bit hash of a record uuid (cyrb53): a set of numbers is far smaller than one of 36-character strings. */
+function hashId(s: string): number {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
   }
-  const parsed = await parseFile(file, projectsDir, info.birthtimeMs || 0);
-  fileCache.set(file, { size: info.size, mtimeMs: info.mtimeMs, projectsDir, parsed });
-  return cloneParsed(parsed);
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0) || 1;
 }
 
-/** Forget cached transcripts under `dir` that are no longer on disk. */
-function pruneFileCache(dir: string, live: ReadonlySet<string>): void {
-  const prefix = dir.endsWith(path.sep) ? dir : dir + path.sep;
-  for (const f of fileCache.keys()) if (f.startsWith(prefix) && !live.has(f)) fileCache.delete(f);
-}
+/** Request events are deduped by their id; ones built from a uuid or line number have no request ids to match. */
+const isRequestId = (id: string, file: string) => !id.startsWith(`${TOOL}:uuid:`) && !id.startsWith(`${TOOL}:${file}:`);
 
-async function parseFile(file: string, projectsDir: string, birthMs: number): Promise<ParsedFile | null> {
-  const fileName = path.basename(file);
-  const agentMatch = AGENT_FILE_RE.exec(fileName);
-  const fileAgentId = agentMatch?.[1];
-  // Session id from path: main file is <sessionId>.jsonl; subagent file lives under <sessionId>/subagents/...
-  const rel = path.relative(projectsDir, file).split(path.sep);
-  let pathSessionId: string | undefined;
-  const subIdx = rel.indexOf('subagents');
-  if (subIdx > 0) pathSessionId = rel[subIdx - 1];
-  else if (!fileAgentId) pathSessionId = fileName.replace(/\.jsonl$/i, '');
+// Request / response payload records that only repeat what other lines carry: no uuid, timestamp or usage.
+const BLOB_RE = /^\{"type":"api-request-blob","sessionId":"([^"\\]+)","hash":"/;
 
-  const st: FileState = {
-    sessionKey: '',
-    parentSessionId: '',
-    isSubagent: !!fileAgentId,
+function readTranscript(file: string, birthMs: number, prev?: { value: ParsedFile; offset: number }): { value: ParsedFile; offset: number } {
+  const isSubagentFile = AGENT_FILE_RE.test(path.basename(file));
+  const pf: ParsedFile = prev?.value ?? {
     project: '',
-    timestamps: [],
-    userMessages: 0,
-    turns: 0,
-    assistantMessages: 0,
-    toolCalls: 0,
-    toolNames: new Map(),
-    models: new Set(),
+    lineNo: 0,
+    firstTs: Infinity,
+    lastTs: -Infinity,
+    birthMs,
+    events: [],
+    toolUses: [],
+    lineIds: [],
+    lineTs: [],
+    linePrompts: [],
+    limitHits: [],
   };
-  let recordSessionId: string | undefined;
-  let recordAgentId: string | undefined;
-  const fileEvents: Array<{ ev: UsageEvent; dedupeKey?: string }> = [];
-  const toolUses: ParsedFile['toolUses'] = [];
-  const lines: LineItem[] = [];
-  const limitHits: ParsedFile['limitHits'] = [];
-  let firstTs = Infinity;
-  let lastTs = -Infinity;
-  let lineNo = 0;
+  const seenRequests = new Set<string>();
+  for (const e of pf.events) if (isRequestId(e.id, file)) seenRequests.add(e.id);
+  const seenTools = new Set<string>();
+  for (const t of pf.toolUses) if (t.id) seenTools.add(t.id);
+  const seenLines = new Set<number>();
+  for (const id of pf.lineIds) if (id) seenLines.add(id);
+  // most lines repeat the previous line's directory
+  let rawCwd = '';
+  let normCwd = '';
+  const project = (cwd: string) => (cwd === rawCwd ? normCwd : ((rawCwd = cwd), (normCwd = normPath(cwd))));
 
-  // Read in one go (awaiting each line costs a promise per line, which dominates on large transcripts),
-  // handling each line as it's parsed so the raw records (message text, tool output) are dropped at once.
-  await readJsonlFile(file, (raw) => {
-    lineNo++;
+  const offset = scanLines(file, prev?.offset ?? 0, (parse, buf, start, end) => {
+    if (end - start > 1024 && buf[start + 9] === 97 /* {"type":"a */) {
+      const blob = BLOB_RE.exec(buf.toString('latin1', start, start + 160));
+      if (blob) {
+        pf.lineNo++;
+        pf.recordSessionId ??= blob[1];
+        return;
+      }
+    }
+    const raw = parse();
+    pf.lineNo++;
     const rec = obj(raw);
     if (!rec) return;
     const type = rec.type;
-    if (!recordSessionId) recordSessionId = str(rec.sessionId);
-    if (!recordAgentId) recordAgentId = str(rec.agentId);
+    if (!pf.recordSessionId) pf.recordSessionId = str(rec.sessionId);
     const ts = parseTs(rec.timestamp);
     if (ts !== undefined) {
-      if (ts < firstTs) firstTs = ts;
-      if (ts > lastTs) lastTs = ts;
+      if (ts < pf.firstTs) pf.firstTs = ts;
+      if (ts > pf.lastTs) pf.lastTs = ts;
     }
-    const item: LineItem = { uuid: str(rec.uuid), ts, prompt: 0 };
-    lines.push(item);
+    const uuid = str(rec.uuid);
     const cwd = str(rec.cwd);
-    if (cwd && !st.project) st.project = normPath(cwd);
+    if (cwd && !pf.project) pf.project = project(cwd);
     const version = str(rec.version);
-    if (version) st.version = version;
+    if (version) pf.version = version;
+
+    const prompt = type === 'user' && isUserPrompt(rec) ? (rec.isSidechain === true ? 1 : 2) : 0;
+    if (ts !== undefined || prompt) {
+      const id = uuid ? hashId(uuid) : 0;
+      if (!id || !seenLines.has(id)) {
+        if (id) seenLines.add(id);
+        pf.lineIds.push(id);
+        pf.lineTs.push(ts ?? NaN);
+        pf.linePrompts.push(prompt);
+      }
+    }
 
     if (type === 'custom-title') {
       const t = str(rec.customTitle) ?? str(rec.title);
-      if (t) st.title = t;
+      if (t) pf.title = t;
       return;
     }
     if (type === 'summary') {
       const t = str(rec.summary);
-      if (t && !st.title) st.title = t;
+      if (t && !pf.title) pf.title = t;
       return;
     }
     if (type === 'agent-name') {
       const t = str(rec.agentName);
-      if (t) st.agentName = t;
-      return;
-    }
-    if (type === 'user') {
-      if (isUserPrompt(rec)) item.prompt = rec.isSidechain === true ? 1 : 2;
+      if (t) pf.agentName = t;
       return;
     }
     if (type !== 'assistant') return;
@@ -322,7 +324,7 @@ async function parseFile(file: string, projectsDir: string, birthMs: number): Pr
     const msg = obj(rec.message);
     if (ts !== undefined) {
       const hit = limitHitOf(rec, msg, ts);
-      if (hit) limitHits.push({ uuid: str(rec.uuid), ...hit });
+      if (hit) pf.limitHits.push({ ...(uuid ? { uuid } : {}), ...hit });
     }
     if (!msg) return;
     // tool calls: content blocks are split across duplicate lines, so collect from every line
@@ -330,7 +332,13 @@ async function parseFile(file: string, projectsDir: string, birthMs: number): Pr
       for (const b of msg.content) {
         const block = obj(b);
         if (block?.type !== 'tool_use') continue;
-        toolUses.push({ id: str(block.id), name: toolCallName(block.name) });
+        const id = str(block.id);
+        if (id) {
+          if (seenTools.has(id)) continue;
+          seenTools.add(id);
+        }
+        const name = toolCallName(block.name);
+        pf.toolUses.push({ ...(id ? { id } : {}), ...(name ? { name } : {}) });
       }
     }
     const usage = obj(msg.usage);
@@ -342,14 +350,13 @@ async function parseFile(file: string, projectsDir: string, birthMs: number): Pr
     const msgId = str(msg.id);
     const reqId = str(rec.requestId);
     let id: string;
-    let dedupeKey: string | undefined;
     if (msgId && reqId) {
-      dedupeKey = `${msgId}:${reqId}`;
-      id = `${TOOL}:${dedupeKey}`;
+      id = `${TOOL}:${msgId}:${reqId}`;
+      if (seenRequests.has(id)) return;
+      seenRequests.add(id);
     } else {
       // no dedupe possible (very old logs)
-      const uuid = str(rec.uuid);
-      id = uuid ? `${TOOL}:uuid:${uuid}` : `${TOOL}:${file}:${lineNo}`;
+      id = uuid ? `${TOOL}:uuid:${uuid}` : `${TOOL}:${file}:${pf.lineNo}`;
     }
 
     const cacheWrite = num(usage.cache_creation_input_tokens);
@@ -363,10 +370,10 @@ async function parseFile(file: string, projectsDir: string, birthMs: number): Pr
       tool: TOOL,
       id,
       timestamp: ts,
-      sessionId: '', // filled after the file is read
+      sessionId: '', // filled when the file is applied
       rootSessionId: '',
-      isSubagent: st.isSubagent || rec.isSidechain === true,
-      project: cwd ? normPath(cwd) : '',
+      isSubagent: isSubagentFile || rec.isSidechain === true,
+      project: cwd ? project(cwd) : '',
       model,
       provider: 'anthropic',
       inputTokens: num(usage.input_tokens),
@@ -382,23 +389,63 @@ async function parseFile(file: string, projectsDir: string, birthMs: number): Pr
     if (speed) ev.speed = speed;
     const ws = num(serverTools?.web_search_requests);
     if (ws) ev.webSearchRequests = ws;
-
-    fileEvents.push({ ev, dedupeKey });
+    pf.events.push(ev);
   });
+  return { value: pf, offset };
+}
 
-  const parentId = pathSessionId ?? recordSessionId;
+type StoredFile = Omit<ParsedFile, 'events' | 'lineIds' | 'lineTs' | 'linePrompts'> & {
+  events: EventColumns;
+  lineIds: Float64Array;
+  lineTs: Float64Array;
+  linePrompts: Uint8Array;
+};
+
+const transcriptReader: IndexedReader<ParsedFile> = {
+  kind: 'claude-code/1',
+  read: readTranscript,
+  encode: (pf): StoredFile => ({
+    ...pf,
+    events: encodeEvents(pf.events),
+    lineIds: Float64Array.from(pf.lineIds),
+    lineTs: Float64Array.from(pf.lineTs),
+    linePrompts: Uint8Array.from(pf.linePrompts),
+  }),
+  decode: (stored) => {
+    const s = stored as StoredFile;
+    return { ...s, events: decodeEvents(s.events), lineIds: Array.from(s.lineIds), lineTs: Array.from(s.lineTs), linePrompts: Array.from(s.linePrompts) };
+  },
+};
+
+/** The session a transcript belongs to, from its path (falling back to its records); null when unknown. */
+function fileState(file: string, projectsDir: string, pf: ParsedFile): FileState | null {
+  const fileName = path.basename(file);
+  const fileAgentId = AGENT_FILE_RE.exec(fileName)?.[1];
+  // Session id from path: main file is <sessionId>.jsonl; subagent file lives under <sessionId>/subagents/...
+  const rel = path.relative(projectsDir, file).split(path.sep);
+  let pathSessionId: string | undefined;
+  const subIdx = rel.indexOf('subagents');
+  if (subIdx > 0) pathSessionId = rel[subIdx - 1];
+  else if (!fileAgentId) pathSessionId = fileName.replace(/\.jsonl$/i, '');
+  const parentId = pathSessionId ?? pf.recordSessionId;
   if (!parentId) return null;
-  const agentId = fileAgentId ?? (st.isSubagent ? recordAgentId : undefined);
-  st.parentSessionId = parentId;
-  // Subagent files share the parent's sessionId, so give them their own key `<parent>:<agentId>`.
-  st.sessionKey = st.isSubagent && agentId ? `${parentId}:${agentId}` : parentId;
-
-  for (const { ev } of fileEvents) {
-    ev.sessionId = st.sessionKey;
-    ev.rootSessionId = parentId;
-    if (!ev.project) ev.project = st.project;
-  }
-  return { file, st, events: fileEvents, toolUses, lines, firstTs, lastTs, birthMs, limitHits };
+  return {
+    // Subagent files share the parent's sessionId, so give them their own key `<parent>:<agentId>`.
+    sessionKey: fileAgentId ? `${parentId}:${fileAgentId}` : parentId,
+    parentSessionId: parentId,
+    isSubagent: !!fileAgentId,
+    project: pf.project,
+    timestamps: [],
+    userMessages: 0,
+    turns: 0,
+    assistantMessages: 0,
+    toolCalls: 0,
+    toolNames: new Map(),
+    models: new Set(),
+    ...(pf.version ? { version: pf.version } : {}),
+    ...(pf.title ? { title: pf.title } : {}),
+    ...(pf.agentName ? { agentName: pf.agentName } : {}),
+  };
 }
 
 // Claude Code writes a synthetic assistant entry when the API refuses a request for a usage limit.
@@ -427,17 +474,19 @@ function limitHitOf(rec: Record<string, unknown>, msg: Record<string, unknown> |
  * - session stats (timestamps, prompts): records copied verbatim carry the same `uuid`, so lines
  *   whose uuid was already seen are skipped (lines without uuid are always counted)
  */
-function applyFile(pf: ParsedFile, ctx: ParseCtx): void {
-  const st = pf.st;
-  for (const li of pf.lines) {
-    if (li.uuid) {
-      if (ctx.seenLines.has(li.uuid)) continue;
-      ctx.seenLines.add(li.uuid);
+function applyFile(file: string, pf: ParsedFile, st: FileState, ctx: ParseCtx): void {
+  for (let i = 0; i < pf.lineIds.length; i++) {
+    const id = pf.lineIds[i]!;
+    if (id) {
+      if (ctx.seenLines.has(id)) continue;
+      ctx.seenLines.add(id);
     }
-    if (li.ts !== undefined) st.timestamps.push(li.ts);
-    if (li.prompt) {
+    const ts = pf.lineTs[i]!;
+    if (!Number.isNaN(ts)) st.timestamps.push(ts);
+    const prompt = pf.linePrompts[i]!;
+    if (prompt) {
       st.turns++;
-      if (li.prompt === 2) st.userMessages++;
+      if (prompt === 2) st.userMessages++;
     }
   }
   for (const { id, name } of pf.toolUses) {
@@ -448,11 +497,14 @@ function applyFile(pf: ParsedFile, ctx: ParseCtx): void {
     st.toolCalls++;
     countToolCall(st.toolNames, name);
   }
-  for (const { ev, dedupeKey } of pf.events) {
-    if (dedupeKey) {
-      if (ctx.seenRequests.has(dedupeKey)) continue;
-      ctx.seenRequests.add(dedupeKey);
+  for (const ev of pf.events) {
+    if (isRequestId(ev.id, file)) {
+      if (ctx.seenRequests.has(ev.id)) continue;
+      ctx.seenRequests.add(ev.id);
     }
+    ev.sessionId = st.sessionKey;
+    ev.rootSessionId = st.parentSessionId;
+    if (!ev.project) ev.project = st.project;
     st.models.add(ev.model);
     st.assistantMessages++;
     ctx.events.push(ev);
@@ -577,29 +629,42 @@ export function parseStatsCache(data: unknown, excludeDates: Set<string>): Daily
 // parser
 // ---------------------------------------------------------------------------------------------
 
+function isTranscript(p: string): boolean {
+  const b = path.basename(p).toLowerCase();
+  return b.endsWith('.jsonl') && b !== 'journal.jsonl';
+}
+
+/** Changes whenever a load would read something different. */
+async function fingerprint(opts: LoadOptions): Promise<string> {
+  const override = opts.paths?.[TOOL];
+  const parts: string[] = [];
+  const add = (f: string) => {
+    const st = statSync(f, { throwIfNoEntry: false });
+    if (st) parts.push(`${f}|${st.size}|${st.mtimeMs}`);
+  };
+  for (const { root, projects } of await resolveRoots(override && override.length ? override : candidateRoots())) {
+    for (const f of await walk(projects, isTranscript)) add(f);
+    add(path.join(root, 'stats-cache.json'));
+  }
+  add(claudeUsageHistoryFile());
+  return parts.join('\n');
+}
+
 async function load(opts: LoadOptions): Promise<ParseResult> {
   const warn = opts.warn;
   const override = opts.paths?.[TOOL];
   const roots = await resolveRoots(override && override.length ? override : candidateRoots());
   const ctx: ParseCtx = { seenRequests: new Set(), seenToolUses: new Set(), seenLines: new Set(), events: [] };
   const states: FileState[] = [];
-  const parsed: ParsedFile[] = [];
+  const parsed: Array<{ file: string; pf: ParsedFile; st: FileState }> = [];
 
   for (const { projects } of roots) {
-    const files = await walk(projects, (p) => {
-      const b = path.basename(p).toLowerCase();
-      return b.endsWith('.jsonl') && b !== 'journal.jsonl';
+    const files = await walk(projects, isTranscript);
+    const results = await readIndexed(files, transcriptReader, (f, err) => warn?.(`claude-code: failed to read ${f}: ${err.message}`));
+    results.forEach((pf, i) => {
+      const st = pf && fileState(files[i]!, projects, pf);
+      if (st) parsed.push({ file: files[i]!, pf, st });
     });
-    pruneFileCache(projects, new Set(files));
-    const results = await mapLimit(files, 16, async (f) => {
-      try {
-        return await parseFileCached(f, projects);
-      } catch (e) {
-        warn?.(`claude-code: failed to read ${f}: ${(e as Error).message}`);
-        return null;
-      }
-    });
-    for (const pf of results) if (pf) parsed.push(pf);
   }
   // Chronological by first record. A fork / resumed copy shares the original's first timestamp, so
   // ties go to the file created first, then the one that ends first (the fork extends the copy),
@@ -607,15 +672,15 @@ async function load(opts: LoadOptions): Promise<ParseResult> {
   const isSub = (f: string) => (/[\\/]subagents[\\/]/.test(f) ? 1 : 0);
   parsed.sort(
     (a, b) =>
-      cmpNum(a.firstTs, b.firstTs) ||
-      (a.birthMs && b.birthMs ? cmpNum(a.birthMs, b.birthMs) : 0) ||
-      cmpNum(a.lastTs, b.lastTs) ||
+      cmpNum(a.pf.firstTs, b.pf.firstTs) ||
+      (a.pf.birthMs && b.pf.birthMs ? cmpNum(a.pf.birthMs, b.pf.birthMs) : 0) ||
+      cmpNum(a.pf.lastTs, b.pf.lastTs) ||
       isSub(a.file) - isSub(b.file) ||
       a.file.localeCompare(b.file),
   );
-  for (const pf of parsed) {
-    applyFile(pf, ctx);
-    states.push(pf.st);
+  for (const { file, pf, st } of parsed) {
+    applyFile(file, pf, st, ctx);
+    states.push(st);
   }
 
   const desktopTitles = override ? new Map<string, string>() : await loadDesktopTitles(warn);
@@ -674,7 +739,8 @@ async function load(opts: LoadOptions): Promise<ParseResult> {
   }
 
   // historical: stats-cache days with no transcript events
-  const eventDates = new Set(ctx.events.map((e) => utcDate(e.timestamp)));
+  const eventDays = new Set(ctx.events.map((e) => Math.floor(e.timestamp / 86_400_000)));
+  const eventDates = new Set([...eventDays].map((d) => utcDate(d * 86_400_000)));
   const historical: DailyAggregate[] = [];
   const histSeen = new Set<string>();
   for (const { root } of roots) {
@@ -701,7 +767,7 @@ async function load(opts: LoadOptions): Promise<ParseResult> {
   // Limit refusals, deduped by line uuid (resumed sessions copy earlier lines) and to one per hour.
   const seenHit = new Set<string>();
   const hitList = parsed
-    .flatMap((pf) => pf.limitHits ?? [])
+    .flatMap(({ pf }) => pf.limitHits)
     .filter((h) => !h.uuid || (!seenHit.has(h.uuid) && seenHit.add(h.uuid)))
     .sort((a, b) => a.ts - b.ts);
   const limitHits: LimitHit[] = [];
@@ -729,4 +795,5 @@ export const claudeCodeParser: ToolParser = {
     return candidateRoots();
   },
   load,
+  fingerprint,
 };

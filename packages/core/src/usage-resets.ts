@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { LimitSnapshot, LimitWindow, ResetAvailability, ToolId } from './types.js';
+import { reportedLimitWindow } from './limit-windows.js';
 
 export function accountFingerprint(value: string): string {
   return createHash('sha256').update(value).digest('hex');
@@ -46,7 +47,7 @@ export function detectUsageResets(snapshots: LimitSnapshot[], now = Date.now()):
     if (!s.accountKey && accountStart !== undefined && s.timestamp >= accountStart) continue;
     const scope = JSON.stringify([s.tool, s.accountKey ?? '', s.machine ?? '']);
     const windows: Array<[string, string, LimitWindow | undefined]> = [
-      ['primary', '5-hour', s.primary], ['secondary', 'Weekly', s.secondary],
+      ['primary', '5-hour', reportedLimitWindow(s, 'primary')], ['secondary', 'Weekly', reportedLimitWindow(s, 'secondary')],
       ...(s.extra ?? []).map((x): [string, string, LimitWindow] => [x.key, x.label, x.window]),
     ];
     for (const [key, label, w] of windows) {
