@@ -324,7 +324,7 @@ npm run build              # @clausage/core must be built first
 clausage web               # or: node packages/cli/dist/index.js web --port 4000
 ```
 
-The first start builds the dashboard, which takes a few seconds; after that only an update does. `npm run dev -w web` runs it with hot reload for development.
+The first start builds the dashboard, which takes a few seconds; after that only an update does. `npm run dev -w web` runs it with hot reload for development, and builds @clausage/core first.
 
 Pages:
 - **Overview** (`/`): today's totals, KPIs with the change against the previous period (the cache-hit tile also shows what caching saved), usage over time stacked by tool, the month-end forecast, unusual days and sessions, a card for each tool, token composition, and the top models and projects.

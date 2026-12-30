@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "tsc -p ../../packages/core",
     "dev": "vite",
     "build": "vite build && vite build --ssr",
     "start": "node start.mjs",
